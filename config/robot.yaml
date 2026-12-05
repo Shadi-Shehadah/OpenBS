@@ -1,49 +1,59 @@
 # Robot constants. Code reads everything from here; nothing physical is hard-coded.
 #
-# Lengths are metres. Angles are DEGREES in this file for readability and are
-# converted to radians by lamp.config on load. Code works in radians.
+# Lengths in this file are MILLIMETRES and angles DEGREES, for readability.
+# lamp.config converts them to metres and radians on load.
 #
-# Values marked TBD are placeholders until the printed parts are measured.
+# Values are estimates from CAD screenshots unless noted. Replace with CAD numbers.
 
-geometry:
-  shoulder_height: 0.10   # TBD  table surface -> shoulder pivot
-  upper_arm: 0.20         # TBD  shoulder pivot -> elbow pivot
-  forearm: 0.20           # TBD  elbow pivot -> head (wrist) pivot
-  head_length: 0.06       # TBD  head pivot -> camera / lamp face
+# ---------------------------------------------------------------- linkage
+# Side-plate plane, CAD reference pose. Origin O = foot of the fixed strut,
+# f = forward, u = up. The strut foot sits on the turntable axis.
+#
+# Lower four-bar: ground M1-E (base + fixed strut), crank M1-P (arm motor),
+#                 rod P-R, rocker E-R (disc plate, turns about the elbow E).
+# Head four-bar on the disc plate: ground E1-E2, crank E2-C (head motor),
+#                 coupler C-D (head bracket, carries the shade), rocker E1-D (grey bar).
+linkage:
+  strut_foot_height: 70   # TBD  table surface -> O
+  M1: [8.2, 2.9]          # arm motor axis, on the base
+  P:  [16.5, 86.1]        # crank tip -> rod
+  E:  [52.8, 114.0]       # elbow: top of the fixed strut
+  R:  [42.9, 166.5]       # rod -> disc plate
+  E1: [52.8, 104.1]       # grey bar root, on the disc plate (only 9.9 mm from E: check)
+  E2: [67.5, 144.9]       # head motor axis, on the disc plate
+  C:  [153.0, 107.1]      # black link tip -> head bracket
+  D:  [116.1, 51.0]       # grey bar tip -> head bracket
+  stem_length: 22         # bracket middle -> shade neck, perpendicular to the bracket
+  shade_length: 96        # shade neck -> mouth
 
+# ---------------------------------------------------------------- servos
+# Feetech/Waveshare ST3215 on a Waveshare bus servo adapter (USB serial).
 servo:
-  port: /dev/ttyUSB0      # USB bus-servo adapter
+  port: /dev/ttyUSB0      # Windows: COM3 etc. Run tools/servo_scan.py to check
   baudrate: 1000000
   ticks_per_rev: 4096
-  centre_tick: 2048       # tick value that means 0 rad (before offset)
+  speed: 1500             # default move speed, steps/s (0 = servo maximum)
+  acc: 50                 # default acceleration, units of 100 steps/s^2
 
-# Joint angle conventions (all in the vertical plane set by the turntable):
-#   turntable   yaw about +z, 0 = facing +x (forward), positive = turn left
-#   shoulder    upper-arm elevation above horizontal, positive = up
-#   elbow       forearm angle relative to the upper arm, positive = up
-#   head_pitch  head angle relative to the forearm, positive = up
-#
-# id:          bus ID (TBD, confirm with tools/servo_scan.py)
-# direction:   +1 or -1, flips if the horn is mounted mirrored
-# offset_deg:  servo reading when the joint is at its 0 (calibration)
-joints:
-  turntable:  {id: 1, mode: position, min_deg: -170, max_deg: 170, direction: 1, offset_deg: 0}
-  shoulder:   {id: 2, mode: position, min_deg: -10,  max_deg: 110, direction: 1, offset_deg: 0}
-  elbow:      {id: 3, mode: position, min_deg: -150, max_deg: 10,  direction: 1, offset_deg: 0}
-  # Proposed 4th servo. Without it the camera always points along the forearm,
-  # so head position and aim cannot be chosen independently.
-  head_pitch: {id: 6, mode: position, min_deg: -90,  max_deg: 60,  direction: 1, offset_deg: 0}
+# Motor angles are measured FROM THE CAD POSE, as in the linkage viewer.
+#   id:        bus ID (TBD, confirm with tools/servo_scan.py)
+#   cad_tick:  servo reading when the mechanism is in the CAD pose.
+#              Set with tools/calibrate.py. 2048 is a placeholder.
+#   direction: +1 or -1, so that positive angles match the viewer
+#   min/max:   software limits, enforced in the servo driver
+motors:
+  turntable: {id: 1, min_deg: -170, max_deg: 170, direction: 1, cad_tick: 2048}
+  # Arm motor (motor 1): base crank. The crank and rod line up at about -7 deg
+  # (toggle). Below 0 the arm stalls and then reverses, so stay above it.
+  arm:       {id: 2, min_deg: 0,    max_deg: 60,  direction: 1, cad_tick: 2048}
+  # Head motor (motor 2): on the disc plate, drives the upper black link.
+  head:      {id: 3, min_deg: -70,  max_deg: 70,  direction: 1, cad_tick: 2048}
 
 cams:
-  cam_left:  {id: 4, mode: motor}
-  cam_right: {id: 5, mode: motor}   # optional; one centre cam is the fallback
+  cam_left:  {id: 4}
+  cam_right: {id: 5}      # optional; one centre cam is the fallback
 
-# Rest pose the lamp returns to, and the pose hand-pointing tilts the head from.
-neutral_pose_deg:
-  turntable: 0
-  shoulder: 60
-  elbow: -90
-  head_pitch: -15
+neutral_pose_deg: {turntable: 0, arm: 20, head: 0}
 
 safety:
   max_temperature_c: 65

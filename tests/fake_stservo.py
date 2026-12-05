@@ -1,0 +1,108 @@
+"""Stand-in for Waveshare's STservo_sdk with the same call shapes, for tests.
+
+Mirrors the subset STS3215Bus uses: PortHandler, sts (with groupSyncWrite),
+ping, ReadPos, SyncWritePosEx, WheelMode, WriteSpec, read/write1ByteTxRx,
+read2ByteTxRx, getTxRxResult, getRxPacketError, COMM_SUCCESS.
+Return tuples match the real SDK: (comm, err) for writes, (value, comm, err) for reads.
+"""
+
+COMM_SUCCESS = 0
+COMM_RX_TIMEOUT = -6
+
+
+class PortHandler:
+    def __init__(self, port_name):
+        self.port_name = port_name
+        self.is_open = False
+        self.baudrate = None
+
+    def openPort(self):
+        self.is_open = True
+        return True
+
+    def closePort(self):
+        self.is_open = False
+
+    def setBaudRate(self, baudrate):
+        self.baudrate = baudrate
+        return True
+
+    def getPortName(self):
+        return self.port_name
+
+
+class Servo:
+    def __init__(self, pos=2048):
+        self.mem = {33: 0, 40: 0, 56: pos, 60: 0, 62: 81, 63: 31, 69: 0}
+
+
+BUS: dict[int, Servo] = {}          # tests fill this with the servos "on the wire"
+
+
+class _GroupSyncWrite:
+    def __init__(self, ph):
+        self.ph, self.data = ph, {}
+        self.packets = []
+
+    def addParam(self, sid, data):
+        if sid in self.data:
+            return False
+        self.data[sid] = data
+        return True
+
+    def txPacket(self):
+        self.packets.append(dict(self.data))
+        for sid, (acc, lo, hi, _, _, slo, shi) in self.data.items():
+            if sid in BUS:
+                BUS[sid].mem[56] = lo | (hi << 8)    # servo "arrives" instantly
+        return COMM_SUCCESS
+
+    def clearParam(self):
+        self.data = {}
+
+
+class sts:
+    def __init__(self, port_handler):
+        self.portHandler = port_handler
+        self.groupSyncWrite = _GroupSyncWrite(self)
+        self.calls = []
+
+    def _servo(self, sid):
+        return BUS.get(sid)
+
+    def ping(self, sid):
+        return (777, COMM_SUCCESS, 0) if self._servo(sid) else (0, COMM_RX_TIMEOUT, 0)
+
+    def ReadPos(self, sid):
+        s = self._servo(sid)
+        return (s.mem[56], COMM_SUCCESS, 0) if s else (0, COMM_RX_TIMEOUT, 0)
+
+    def SyncWritePosEx(self, sid, position, speed, acc):
+        return self.groupSyncWrite.addParam(sid, [acc, position & 0xFF, position >> 8, 0, 0, speed & 0xFF, speed >> 8])
+
+    def WheelMode(self, sid):
+        return self.write1ByteTxRx(sid, 33, 1)
+
+    def WriteSpec(self, sid, speed, acc):
+        self.calls.append(("WriteSpec", sid, speed, acc))
+        return (COMM_SUCCESS, 0) if self._servo(sid) else (COMM_RX_TIMEOUT, 0)
+
+    def write1ByteTxRx(self, sid, addr, value):
+        s = self._servo(sid)
+        if not s:
+            return COMM_RX_TIMEOUT, 0
+        s.mem[addr] = value
+        return COMM_SUCCESS, 0
+
+    def read1ByteTxRx(self, sid, addr):
+        s = self._servo(sid)
+        return (s.mem.get(addr, 0), COMM_SUCCESS, 0) if s else (0, COMM_RX_TIMEOUT, 0)
+
+    def read2ByteTxRx(self, sid, addr):
+        return self.read1ByteTxRx(sid, addr)
+
+    def getTxRxResult(self, comm):
+        return {COMM_RX_TIMEOUT: "[TxRxResult] There is no status packet!"}.get(comm, "ok")
+
+    def getRxPacketError(self, err):
+        return f"error {err}"

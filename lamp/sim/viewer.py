@@ -1,7 +1,8 @@
-"""3D matplotlib view of the lamp, with joint sliders and trajectory playback.
+"""3D matplotlib view of the lamp linkage, with motor sliders and trajectory playback.
 
-Drawing uses lamp.kinematics.forward, so the picture always matches the
-maths the robot runs. Sliders show degrees; everything else is radians.
+Drawing uses lamp.kinematics.forward, so the picture always matches the maths
+the robot runs. Sliders show degrees from the CAD pose; everything else is radians.
+For the full interactive 3D model see the web linkage viewer.
 """
 
 from __future__ import annotations
@@ -10,13 +11,19 @@ import math
 
 import numpy as np
 
-from lamp.config import ARM_JOINTS
+from lamp.config import MOTORS
 from lamp.kinematics import LampKinematics
+from lamp.linkage import LinkageError
 
-LINK_STYLE = [  # (from point, to point, colour, width)
-    (0, 1, "royalblue", 8),   # upper arm
-    (1, 2, "royalblue", 8),   # forearm
-    (2, 3, "orange", 12),     # head
+LINKS = [  # (a, b, colour, width)
+    ("O", "E", "dimgray", 7),        # fixed strut
+    ("M1", "P", "black", 5),         # arm motor crank
+    ("P", "R", "silver", 4),         # rod
+    ("E", "R", "gray", 5), ("R", "E2", "gray", 5), ("E", "E2", "gray", 5), ("E", "E1", "gray", 5),  # disc plate
+    ("E2", "C", "black", 5),         # head motor link
+    ("E1", "D", "silver", 4),        # grey bar
+    ("D", "C", "lightgray", 6),      # head bracket
+    ("H", "M", "orange", 10),        # shade axis
 ]
 
 
@@ -27,50 +34,50 @@ def show(kin: LampKinematics, pose=None, target=None, path=None, trajectory=None
     from matplotlib.widgets import Slider
 
     pose = np.asarray(kin.config.neutral_pose if pose is None else pose, dtype=float)
-    g = kin.config.geometry
-    span = g.upper_arm + g.forearm + g.head_length
+    span = 0.3
 
     fig = plt.figure(figsize=(9, 8))
     ax = fig.add_subplot(111, projection="3d")
-    ax.set_title("OpenBS lamp")
-    ax.set_xlim(-span, span)
-    ax.set_ylim(-span, span)
-    ax.set_zlim(0, g.shoulder_height + span)
-    ax.set_xlabel("x forward (m)")
-    ax.set_ylabel("y left (m)")
-    ax.set_zlabel("z up (m)")
-    ax.set_box_aspect((2 * span, 2 * span, g.shoulder_height + span))
+    ax.set_title("OpenBS lamp linkage")
+    ax.set_xlim(-span, span); ax.set_ylim(-span, span); ax.set_zlim(0, 2 * span)
+    ax.set_xlabel("x forward (m)"); ax.set_ylabel("y left (m)"); ax.set_zlabel("z up (m)")
+    ax.set_box_aspect((1, 1, 1))
+    ax.plot([0, 0], [0, 0], [0, kin.h0], color="black", linewidth=3)
 
-    ax.plot([0, 0], [0, 0], [0, g.shoulder_height], color="black", linewidth=8)
-
-    links = [ax.plot([], [], [], color=c, linewidth=w)[0] for _, _, c, w in LINK_STYLE]
-    joints = ax.scatter([], [], [], color="red", s=50)
-    (gaze,) = ax.plot([], [], [], color="gold", linestyle=":", linewidth=2)
+    lines = [ax.plot([], [], [], color=c, linewidth=w, solid_capstyle="round")[0] for _, _, c, w in LINKS]
+    (beam,) = ax.plot([], [], [], color="gold", linestyle=":", linewidth=2)
+    status = fig.text(0.02, 0.96, "", color="crimson")
 
     if target is not None:
         ax.scatter(*[[v] for v in target], color="green", marker="*", s=200, label="target")
     if path is not None:
         p = np.asarray(path)
-        ax.plot(p[:, 0], p[:, 1], p[:, 2], "--", color="green", linewidth=1.5, label="head path")
+        ax.plot(p[:, 0], p[:, 1], p[:, 2], "--", color="green", linewidth=1.5, label="shade path")
     if target is not None or path is not None:
         ax.legend()
 
-    fig.subplots_adjust(bottom=0.28)
+    fig.subplots_adjust(bottom=0.24)
     sliders = []
-    for i, name in enumerate(ARM_JOINTS):
-        j = kin.config.joint(name)
-        s_ax = fig.add_axes([0.20, 0.20 - 0.05 * i, 0.65, 0.03])
-        sliders.append(Slider(s_ax, name, math.degrees(j.min), math.degrees(j.max),
-                              valinit=math.degrees(pose[i])))
+    for i, name in enumerate(MOTORS):
+        m = kin.config.motor(name)
+        s_ax = fig.add_axes([0.20, 0.15 - 0.05 * i, 0.65, 0.03])
+        sliders.append(Slider(s_ax, name, math.degrees(m.min), math.degrees(m.max), valinit=math.degrees(pose[i])))
 
     def draw(q):
-        st = kin.forward(q)
-        pts = st.points
-        for line, (a, b, _, _) in zip(links, LINK_STYLE):
-            line.set_data_3d(pts[[a, b], 0], pts[[a, b], 1], pts[[a, b], 2])
-        joints._offsets3d = (pts[:, 0], pts[:, 1], pts[:, 2])
-        end = st.head + st.look_direction * span
-        gaze.set_data_3d([st.head[0], end[0]], [st.head[1], end[1]], [st.head[2], end[2]])
+        try:
+            st = kin.forward(q)
+        except LinkageError as e:
+            status.set_text(str(e))
+            fig.canvas.draw_idle()
+            return
+        status.set_text("")
+        for line, (a, b, _, _) in zip(lines, LINKS):
+            pa, pb = st.points[a], st.points[b]
+            line.set_data_3d([pa[0], pb[0]], [pa[1], pb[1]], [pa[2], pb[2]])
+        o, d = st.head, st.look_direction
+        t = -o[2] / d[2] if d[2] < -1e-3 else span
+        end = o + d * t
+        beam.set_data_3d([o[0], end[0]], [o[1], end[1]], [o[2], end[2]])
         fig.canvas.draw_idle()
 
     playing = {"on": False}
@@ -93,10 +100,9 @@ def show(kin: LampKinematics, pose=None, target=None, path=None, trajectory=None
                 s.set_val(v)
             draw(traj[k])
             playing["on"] = False
-            return links
+            return lines
 
-        anim = FuncAnimation(fig, step, frames=len(traj), interval=interval_ms,
-                             repeat=False, blit=False)
+        anim = FuncAnimation(fig, step, frames=len(traj), interval=interval_ms, repeat=False, blit=False)
 
     fig._openbs_anim = anim  # keep a reference or matplotlib drops the animation
     plt.show(block=block)
