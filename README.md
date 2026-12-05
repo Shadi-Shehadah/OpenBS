@@ -57,7 +57,10 @@ ros2 launch openbs_lamp pointing.launch.py
 - `lamp_controller` turns the finger angle into linkage-checked motor angles on
   `/lamp/motor_commands` (names `turntable`, `arm`, `head`, radians from the CAD pose).
   No servo driver listens to that topic yet.
-- One-time setup: `pip3 install --user --break-system-packages mediapipe==0.10.18`
+- MediaPipe lives in its own venv so its newer scipy/OpenCV don't replace the system
+  ones other nodes use; the launch file runs `hand_tracker` with that venv's Python.
+  One-time setup (already done on the Pi): `python3 -m venv --system-site-packages
+  ~/.venvs/openbs-vision && ~/.venvs/openbs-vision/bin/pip install mediapipe==0.10.18`
   (0.10.21 has no Pi wheel). Plug the D435 into a blue USB 3 port: `lsusb -t` should
   show 5000M for it, not 480M.
 - `robot.yaml` is copied into the install folder: rebuild after editing it, or run a

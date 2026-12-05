@@ -2,6 +2,11 @@
 
     ros2 launch openbs_lamp pointing.launch.py               # camera already running
     ros2 launch openbs_lamp pointing.launch.py camera:=true  # also start rs_launch.py
+
+hand_tracker runs under the Python of the vision venv (MediaPipe and its newer
+scipy/OpenCV live there, not in the system Python the rest of the Pi uses):
+    python3 -m venv --system-site-packages ~/.venvs/openbs-vision
+    ~/.venvs/openbs-vision/bin/pip install mediapipe==0.10.18
 """
 
 import os
@@ -22,9 +27,13 @@ def generate_launch_description():
         DeclareLaunchArgument('camera', default_value='false',
                               description='also start the RealSense driver'),
         DeclareLaunchArgument('image_topic', default_value='/camera/camera/color/image_raw'),
+        DeclareLaunchArgument('vision_python',
+                              default_value=os.path.expanduser('~/.venvs/openbs-vision/bin/python3'),
+                              description='Python with MediaPipe, used to run hand_tracker'),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(rs_launch),
                                  condition=IfCondition(LaunchConfiguration('camera'))),
-        Node(package='openbs_lamp', executable='hand_tracker', output='screen',
+        Node(package='openbs_lamp', executable='hand_tracker', name='hand_tracker', output='screen',
+             prefix=LaunchConfiguration('vision_python'),
              parameters=[{'image_topic': LaunchConfiguration('image_topic')}]),
         Node(package='openbs_lamp', executable='lamp_controller', output='screen'),
     ])

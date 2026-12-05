@@ -41,7 +41,7 @@ Items marked **TBD** are not settled. Update this file when they are.
 - **Pi software:** Ubuntu 24.04, ROS 2 Jazzy, Python 3.12, `ros-jazzy-realsense2-camera` 4.59. Colour images on `/camera/camera/color/image_raw`. Only `colcon build` from `~/openbs_ws` and source `install/setup.bash` after every build. Other packages in that workspace belong to teammates (`lamp_control`, `keshav`, `openbs`); don't touch them.
 - **RealSense:** D435, driven by the ROS package (`ros-jazzy-librealsense2`), not pyrealsense2. Use a blue USB 3 port (`lsusb -t` must show 5000M; it was on 480M on 2026-12-06). USB 3 noise can disrupt BLE.
 - **Power:** Pi on a 5.1 V, 5 A buck into the header. Set `usb_max_current_enable=1` and `PSU_MAX_CURRENT=5000`. Servos get their own regulator with a shared ground. Each servo stalls at about 2.5 A. Stop at about 3.5 V per cell.
-- **MediaPipe:** legacy `mp.solutions` API. 0.10.21 on laptops; on the Pi 0.10.18, the newest with an aarch64 cp312 wheel (`pip3 install --user --break-system-packages`). It pulls `opencv-contrib-python` from pip alongside Ubuntu's OpenCV.
+- **MediaPipe:** legacy `mp.solutions` API. 0.10.21 on laptops; on the Pi 0.10.18, the newest with an aarch64 cp312 wheel installed in the venv `~/.venvs/openbs-vision` (`--system-site-packages`), not with `--user`: it pulls scipy 1.17, OpenCV 4.11 and protobuf 4.25, which would shadow the system packages for everyone on the shared `openbs` account. `pointing.launch.py` runs `hand_tracker` with that venv's Python via `prefix`.
 
 ## Hop mechanism (not yet in code)
 
