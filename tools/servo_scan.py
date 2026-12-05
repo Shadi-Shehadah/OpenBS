@@ -1,4 +1,4 @@
-"""Ping every bus ID through the Waveshare adapter and show which servos answer.
+"""Ping every bus ID through the bus servo adapter and show which servos answer.
 
     python -m tools.servo_scan [--port COM3] [--max-id 20]
 """
@@ -21,7 +21,7 @@ def main(argv=None):
     port = sdk.PortHandler(args.port)
     if not port.openPort() or not port.setBaudRate(args.baud):
         raise SystemExit(f"cannot open {args.port} at {args.baud} baud")
-    pkt = sdk.sts(port)
+    pkt = sdk.packet(port)
 
     expected = {m.id: n for n, m in cfg.motors.items()} | {i: n for n, i in cfg.cams.items()}
     found = []

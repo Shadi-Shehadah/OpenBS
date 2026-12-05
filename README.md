@@ -36,11 +36,39 @@ The lower four-bar reaches toggle (crank and rod in line) at about −7° on the
 motor, so the arm limit starts at 0°. The head can only cover a pitch window about
 78° wide, and that window moves with the arm.
 
-## Hardware bring-up (Waveshare bus servo adapter)
+## On the Pi (ROS 2 Jazzy + RealSense)
 
-1. Install the Waveshare `STservo_sdk` (see `requirements.txt`; it's not on PyPI).
+The repo is cloned into the colcon workspace as `~/openbs_ws/src/OpenBS`. Its ROS 2
+package `openbs_lamp` (in `ros/`) installs the `lamp` library along with its nodes.
+
+```bash
+# terminal 1, leave running: RealSense driver
+ros2 launch realsense2_camera rs_launch.py
+
+# terminal 2: build ONLY from the workspace root, then always source it
+cd ~/openbs_ws && colcon build --packages-select openbs_lamp
+source install/setup.bash
+ros2 launch openbs_lamp pointing.launch.py
+```
+
+- `hand_tracker` subscribes to `/camera/camera/color/image_raw` and publishes
+  `/lamp/finger_angle` (radians). Annotated frames are on `/lamp/hand_tracker/image`
+  (view with `ros2 run rqt_image_view rqt_image_view`).
+- `lamp_controller` turns the finger angle into linkage-checked motor angles on
+  `/lamp/motor_commands` (names `turntable`, `arm`, `head`, radians from the CAD pose).
+  No servo driver listens to that topic yet.
+- One-time setup: `pip3 install --user --break-system-packages mediapipe==0.10.18`
+  (0.10.21 has no Pi wheel). Plug the D435 into a blue USB 3 port: `lsusb -t` should
+  show 5000M for it, not 480M.
+- `robot.yaml` is copied into the install folder: rebuild after editing it, or run a
+  node with `-p config:=/path/to/robot.yaml`. Don't use `--symlink-install` for this package.
+
+## Hardware bring-up (servo bus adapter)
+
+1. `pip install pyserial`. The Feetech servo SDK is vendored in `lamp/_vendor`.
 2. Plug in the adapter, power the servos, then find the IDs:
-   `python -m tools.servo_scan --port COM3` (Linux: `/dev/ttyUSB0`, `/dev/ttyACM0`).
+   `python -m tools.servo_scan --port COM3` (on the Pi the default in `robot.yaml` is the
+   adapter's `/dev/serial/by-id/...` path, which is `/dev/ttyACM0`).
    Fix `motors:` / `cams:` IDs in `config/robot.yaml` to match.
 3. Calibrate: `python -m tools.calibrate --port COM3`. Torque goes off; pose the lamp
    like the CAD reference and press Enter. Add `--write` to save the `cad_tick` values.
@@ -56,14 +84,17 @@ lamp/config.py             loads robot.yaml (mm/degrees in the file, metres/radi
 lamp/linkage.py            solves the two four-bars from the two motor angles
 lamp/kinematics.py         3D forward kinematics, head pitch, look-at, safety check
 lamp/motion.py             eased joint-space trajectories, "turntable first" sequencing
-lamp/drivers/servos.py     ServoBus interface, FakeServoBus, STS3215Bus (Waveshare SDK)
-lamp/vision/               pointing interface, finger-angle maths, MediaPipe tracker
+lamp/drivers/servos.py     ServoBus interface, FakeServoBus, STS3215Bus (Feetech SDK)
+lamp/_vendor/scservo_sdk   Feetech's FTServo_Python SDK (MIT), unmodified
+lamp/vision/               pointing interface, finger-angle maths, MediaPipe HandDetector
 lamp/behavior/point.py     finger angle -> lamp pose
 lamp/sim/viewer.py         matplotlib 3D viewer
 lamp/main.py               entry point
 tools/servo_scan.py        ping the bus and list servo IDs
 tools/calibrate.py         record cad_tick for each motor
 tools/jog.py               move the motors from the terminal, guarded by the linkage
+ros/openbs_lamp/           ROS 2 package: hand_tracker and lamp_controller nodes, launch file
+setting_servo.py, test_servo.py   teammates' servo ID / motion scripts (COM12, Windows)
 tests/                     maths, driver and behaviour tests, no hardware needed
 ```
 

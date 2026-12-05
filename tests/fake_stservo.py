@@ -1,6 +1,6 @@
-"""Stand-in for Waveshare's STservo_sdk with the same call shapes, for tests.
+"""Stand-in for Feetech's scservo_sdk (FTServo_Python) with the same call shapes, for tests.
 
-Mirrors the subset STS3215Bus uses: PortHandler, sts (with groupSyncWrite),
+Mirrors the subset STS3215Bus uses: PortHandler, sms_sts (with groupSyncWrite),
 ping, ReadPos, SyncWritePosEx, WheelMode, WriteSpec, read/write1ByteTxRx,
 read2ByteTxRx, getTxRxResult, getRxPacketError, COMM_SUCCESS.
 Return tuples match the real SDK: (comm, err) for writes, (value, comm, err) for reads.
@@ -61,7 +61,7 @@ class _GroupSyncWrite:
         self.data = {}
 
 
-class sts:
+class sms_sts:
     def __init__(self, port_handler):
         self.portHandler = port_handler
         self.groupSyncWrite = _GroupSyncWrite(self)
@@ -106,3 +106,6 @@ class sts:
 
     def getRxPacketError(self, err):
         return f"error {err}"
+
+
+packet = sms_sts   # what load_sdk() adds to the real module

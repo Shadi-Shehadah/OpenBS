@@ -7,10 +7,11 @@ class, so no backend can skip them:
   2. an optional guard (normally LampKinematics.is_safe) rejects motor
      combinations where the linkage would jam.
 
-The real bus uses Waveshare's STServo Python SDK (`STservo_sdk`), which ships
-with the Waveshare bus servo adapter. Only its basic, documented calls are
-used: PortHandler, sts, ping, ReadPos, SyncWritePosEx + groupSyncWrite,
-WheelMode, WriteSpec, read/write1ByteTxRx, read2ByteTxRx.
+The real bus uses Feetech's FTServo_Python SDK (`scservo_sdk`, vendored in
+lamp/_vendor/), the upstream of the SDK Waveshare ships with its bus servo
+adapter. Only its basic calls are used: PortHandler, sms_sts, ping, ReadPos,
+SyncWritePosEx + groupSyncWrite, WheelMode, WriteSpec, read/write1ByteTxRx,
+read2ByteTxRx.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import Callable
 
 from lamp.config import MOTORS, MotorConfig, RobotConfig
 
-# ST3215 memory table (same addresses in Waveshare's sts.py and Feetech's docs)
+# ST3215 memory table (same addresses in Feetech's sms_sts.py and Waveshare's sts.py)
 ADDR_MODE = 33              # 0 = position, 1 = wheel (continuous)
 ADDR_TORQUE_ENABLE = 40
 ADDR_PRESENT_LOAD = 60      # sign in bit 10, 0.1 % units
@@ -174,22 +175,24 @@ class FakeServoBus(ServoBus):
 
 
 def load_sdk():
-    """Import Waveshare's STServo SDK. It is not on PyPI: download the Python demo
-    from Waveshare's Bus Servo Adapter / ST3215 wiki page and put its STservo_sdk
-    folder next to this repo or on PYTHONPATH."""
+    """Return the servo SDK module, with a `packet(port)` factory added.
+
+    Default: Feetech's FTServo_Python SDK, vendored as lamp._vendor.scservo_sdk.
+    It is the upstream of Waveshare's STservo_sdk: same calls, but the packet
+    class is `sms_sts` instead of `sts`. Waveshare's copy is used as a fallback.
+    """
+    try:
+        from lamp._vendor import scservo_sdk as sdk
+        sdk.packet = sdk.sms_sts
+        return sdk
+    except ImportError as e:   # pyserial missing, most likely
+        error = e
     try:
         import STservo_sdk as sdk
+        sdk.packet = sdk.sts
         return sdk
     except ImportError:
-        pass
-    try:
-        from stservo import sdk  # packaged copies of the same SDK
-        return sdk
-    except ImportError:
-        raise ImportError(
-            "Waveshare STServo SDK not found. Download the Python demo from Waveshare's "
-            "Bus Servo Adapter (A) / ST3215 wiki page and put the 'STservo_sdk' folder on "
-            "PYTHONPATH (e.g. copy it into this repo's root).") from None
+        raise ImportError(f"servo SDK unavailable: {error} (pip install pyserial)") from error
 
 
 class STS3215Bus(ServoBus):
@@ -206,7 +209,7 @@ class STS3215Bus(ServoBus):
             raise IOError(f"cannot open {self.port.getPortName()}")
         if not self.port.setBaudRate(config.servo.baudrate):
             raise IOError(f"cannot set baud rate {config.servo.baudrate}")
-        self.pkt = self.sdk.sts(self.port)
+        self.pkt = self.sdk.packet(self.port)
         # Cams are optional during bring-up: drop any that don't answer, with a warning.
         for name, sid in list(self.cams.items()):
             if self.ping(sid) is None:

@@ -5,12 +5,12 @@ pyyaml>=6.0
 matplotlib>=3.8
 pytest>=8.0
 
-# Vision (hand pointing). 0.10.21 is the newest tested release that still ships mp.solutions.
-opencv-python>=4.9
-mediapipe==0.10.21
+# Vision (hand pointing). Pinned to releases that still ship the legacy mp.solutions API.
+# 0.10.21 has no wheel for the Pi (aarch64, Python 3.12); 0.10.18 does.
+opencv-python>=4.9 ; platform_machine != "aarch64"   # the Pi uses Ubuntu's python3-opencv
+mediapipe==0.10.21 ; platform_machine != "aarch64"
+mediapipe==0.10.18 ; platform_machine == "aarch64"
 
-# Servos (real hardware only). The Waveshare STServo SDK is not on PyPI: download
-# it from the Waveshare wiki ("Bus Servo Adapter (A)" / ST3215 page) and copy its
-# STservo_sdk/ folder into the repo root or site-packages. It needs pyserial.
-# Do NOT install feetech-servo-sdk from PyPI: it has a different API.
+# Servos. Feetech's SDK is vendored in lamp/_vendor/scservo_sdk; it only needs pyserial.
+# Don't rely on PyPI's feetech-servo-sdk: same module name, different API.
 pyserial>=3.5

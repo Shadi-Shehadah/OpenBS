@@ -123,3 +123,20 @@ def test_fake_bus_starts_at_neutral_and_guards(cfg):
 def test_safety_faults(cfg):
     assert any("V <" in f for f in FakeServoBus(cfg, voltage=6.5).safety_faults())
     assert any("C >" in f for f in FakeServoBus(cfg, temperature=80).safety_faults())
+
+
+# ---------------------------------------------------------------- real (vendored) SDK
+
+def test_vendored_sdk_has_every_call_the_driver_uses():
+    """The fake mirrors the SDK; this checks the SDK still matches the fake."""
+    pytest.importorskip("serial")
+    from lamp.drivers.servos import load_sdk
+    real = load_sdk()
+    assert real.__name__ == "lamp._vendor.scservo_sdk"
+    assert real.packet is real.sms_sts and real.COMM_SUCCESS == sdk.COMM_SUCCESS
+    for name in ("ping", "ReadPos", "SyncWritePosEx", "WheelMode", "WriteSpec", "write1ByteTxRx",
+                 "read1ByteTxRx", "read2ByteTxRx", "getTxRxResult", "getRxPacketError"):
+        assert callable(getattr(real.sms_sts, name)), name
+    pkt = real.sms_sts(real.PortHandler("unused"))          # no I/O until a packet is sent
+    assert pkt.SyncWritePosEx(2, 3000, 1500, 50)
+    assert pkt.groupSyncWrite.data_dict[2] == [50, 3000 & 0xFF, 3000 >> 8, 0, 0, 1500 & 0xFF, 1500 >> 8]

@@ -12,6 +12,7 @@ Items marked **TBD** are not settled. Update this file when they are.
 - `python -m tools.servo_scan [--port COM3]`: list servo IDs on the bus
 - `python -m tools.calibrate [--write]`: record each motor's `cad_tick` with the lamp in the CAD pose
 - `python -m tools.jog [--sim]`: move motors from the terminal, guarded by the linkage
+- On the Pi: `ros2 launch realsense2_camera rs_launch.py` (keep running), then in `~/openbs_ws` only: `colcon build --packages-select openbs_lamp && source install/setup.bash && ros2 launch openbs_lamp pointing.launch.py`
 
 ## Rules for code
 
@@ -22,6 +23,7 @@ Items marked **TBD** are not settled. Update this file when they are.
 - **Poses:** a pose is a length-3 array in `lamp.config.MOTORS` order: `[turntable, arm, head]`, motor angles measured from the CAD pose. The arm and head motors each drive the crank of a four-bar (`lamp/linkage.py`); head pitch is an output of the linkage, not a joint. Use `LampKinematics.head_for_pitch` / `look_at` to go from pitch or a target to motor angles.
 - **Safety:** `ServoBus.write_positions` (base class) clamps to motor limits and then calls the guard (`LampKinematics.is_safe`: limits plus both loops close); an unsafe command raises `UnsafeCommand` and nothing is sent. The turntable is limited to ±170° so the cable can't wind up. The arm stays ≥ 0° because the lower four-bar toggles at about −7°. IK refuses an unreachable target (`UnreachableError`) rather than clamping.
 - **Fakes:** every driver has a fake implementation. New logic gets a test that runs on a laptop.
+- **ROS 2:** logic lives in `lamp/` (plain Python, testable without ROS). Nodes in `ros/openbs_lamp/` stay thin: parameters, topics, message conversion. ROS topics use radians.
 
 ## Open decisions
 
@@ -35,10 +37,11 @@ Items marked **TBD** are not settled. Update this file when they are.
 ## Hardware notes
 
 - **Compute:** Raspberry Pi 5 with Active Cooler, on the turntable. Use a 64-bit OS and Python 3.11.
-- **Servos:** Feetech STS3215 on a Waveshare bus servo adapter over USB, not the Pi UART (the bus is half-duplex). 1 Mbaud, 4096 ticks per revolution. Position mode for motors, wheel mode for cams. The driver uses Waveshare's `STservo_sdk` (`PortHandler`, `sts`, `SyncWritePosEx`, `ReadPos`, `WheelMode`, `WriteSpec`), downloaded from the Waveshare wiki; it is not on PyPI, and PyPI's `feetech-servo-sdk` has a different API. `tests/fake_stservo.py` mimics the SDK's call shapes. `STS3215Bus` is untested on hardware.
-- **RealSense:** use a blue USB 3 port (`lsusb -t` must show 5000M). On Arm, build librealsense from source with the RSUSB backend. USB 3 noise can disrupt BLE.
+- **Servos:** Feetech STS3215 on a bus servo adapter over USB, not the Pi UART (the bus is half-duplex). On the Pi the adapter (CH343, `1a86:55d3`) is `/dev/ttyACM0`; `robot.yaml` uses its `/dev/serial/by-id/` path. 1 Mbaud, 4096 ticks per revolution. Position mode for motors, wheel mode for cams. The driver uses Feetech's FTServo_Python SDK, vendored unmodified as `lamp._vendor.scservo_sdk` (`PortHandler`, `sms_sts`, `SyncWritePosEx`, `ReadPos`, `WheelMode`, `WriteSpec`); Waveshare's `STservo_sdk` is the same code with `sts` for `sms_sts`. PyPI's `feetech-servo-sdk` is also called `scservo_sdk` but has a different API, and it is installed on the Pi: never import a bare `scservo_sdk` in our code. `tests/fake_stservo.py` mimics the SDK; a test checks the vendored SDK still matches it. `STS3215Bus` is untested on hardware.
+- **Pi software:** Ubuntu 24.04, ROS 2 Jazzy, Python 3.12, `ros-jazzy-realsense2-camera` 4.59. Colour images on `/camera/camera/color/image_raw`. Only `colcon build` from `~/openbs_ws` and source `install/setup.bash` after every build. Other packages in that workspace belong to teammates (`lamp_control`, `keshav`, `openbs`); don't touch them.
+- **RealSense:** D435, driven by the ROS package (`ros-jazzy-librealsense2`), not pyrealsense2. Use a blue USB 3 port (`lsusb -t` must show 5000M; it was on 480M on 2026-12-06). USB 3 noise can disrupt BLE.
 - **Power:** Pi on a 5.1 V, 5 A buck into the header. Set `usb_max_current_enable=1` and `PSU_MAX_CURRENT=5000`. Servos get their own regulator with a shared ground. Each servo stalls at about 2.5 A. Stop at about 3.5 V per cell.
-- **MediaPipe:** pinned to 0.10.21, the newest tested release with the legacy `mp.solutions` API. Check that an aarch64 wheel exists before installing on the Pi.
+- **MediaPipe:** legacy `mp.solutions` API. 0.10.21 on laptops; on the Pi 0.10.18, the newest with an aarch64 cp312 wheel (`pip3 install --user --break-system-packages`). It pulls `opencv-contrib-python` from pip alongside Ubuntu's OpenCV.
 
 ## Hop mechanism (not yet in code)
 
@@ -48,6 +51,8 @@ Items marked **TBD** are not settled. Update this file when they are.
 - Turning: hop with one cam. The left cam alone turns the lamp right.
 
 ## Known issues
+
+- `/lamp/motor_commands` has no servo driver yet. The team's existing drivers (`lamp_driver`: `/lamp/joint_commands`, tick 2048 = 0; `servo_driver`: `/joint_commands`, start-up position = 0) don't know the linkage. A driver node wrapping `STS3215Bus` with the `is_safe` guard should replace them, once the team agrees.
 
 - Pointing that is near horizontal-left reads close to ±180°. The head clamps to its limit, so the head can jump between its two limits. It needs mapping or filtering.
 - `look_at` keeps the current arm angle and only searches the head; a target outside the head's pitch window at that arm angle is refused. Moving the arm too would widen what it can reach.

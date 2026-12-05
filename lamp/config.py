@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import numpy as np
 import yaml
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
+# OPENBS_CONFIG overrides it, e.g. when lamp is installed by colcon away from the repo.
 
 # Order used whenever motor angles travel as a tuple/array.
 MOTORS = ("turntable", "arm", "head")
@@ -80,7 +82,7 @@ class RobotConfig:
 
 
 def load_config(path: str | Path | None = None) -> RobotConfig:
-    path = Path(path) if path else DEFAULT_PATH
+    path = Path(path or os.environ.get("OPENBS_CONFIG") or DEFAULT_PATH)
     raw = yaml.safe_load(path.read_text())
 
     lk = raw["linkage"]

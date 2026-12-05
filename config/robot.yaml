@@ -29,7 +29,9 @@ linkage:
 # ---------------------------------------------------------------- servos
 # Feetech/Waveshare ST3215 on a Waveshare bus servo adapter (USB serial).
 servo:
-  port: /dev/ttyUSB0      # Windows: COM3 etc. Run tools/servo_scan.py to check
+  # The Pi's adapter (CH343 chip) appears as /dev/ttyACM0; the by-id path survives replugging.
+  # Windows: COM3 etc. Run tools/servo_scan.py to check.
+  port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C93208095-if00
   baudrate: 1000000
   ticks_per_rev: 4096
   speed: 1500             # default move speed, steps/s (0 = servo maximum)
