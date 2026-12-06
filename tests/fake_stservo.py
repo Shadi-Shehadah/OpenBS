@@ -33,7 +33,7 @@ class PortHandler:
 
 class Servo:
     def __init__(self, pos=2048):
-        self.mem = {33: 0, 40: 0, 56: pos, 60: 0, 62: 81, 63: 31, 69: 0}
+        self.mem = {33: 0, 40: 0, 55: 1, 56: pos, 60: 0, 62: 81, 63: 31, 69: 0}
         self.speed = 0      # wheel-mode speed, steps/s (signed)
 
 
@@ -97,6 +97,11 @@ class sms_sts:
         s = self._servo(sid)
         if not s:
             return COMM_RX_TIMEOUT, 0
+        if addr == 5:                     # ID register: the servo answers at its new ID from now on
+            if s.mem.get(55, 1) != 0:
+                return COMM_SUCCESS, 1        # EEPROM locked: real servos reject the write
+            BUS[value] = BUS.pop(sid)
+            return COMM_SUCCESS, 0
         s.mem[addr] = value
         return COMM_SUCCESS, 0
 
