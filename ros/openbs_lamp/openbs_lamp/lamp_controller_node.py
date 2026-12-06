@@ -1,6 +1,7 @@
 """Lamp controller: finger angle in, linkage-checked motor angles out.
 
 Subscribes:  /lamp/finger_angle (std_msgs/Float32, radians), from hand_tracker
+             /lamp/hopping (std_msgs/Bool): finger input is ignored mid-hop
 Publishes:   /lamp/motor_commands (sensor_msgs/JointState): names turntable/arm/head,
              positions in radians measured from the CAD pose (the convention of
              config/robot.yaml and the linkage viewer). Every pose passes
@@ -17,7 +18,8 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float32
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Bool, Float32
 
 from lamp.behavior.point import pose_from_finger
 from lamp.config import MOTORS, load_config
@@ -38,11 +40,17 @@ class LampControllerNode(Node):
 
         self.pub = self.create_publisher(JointState, '/lamp/motor_commands', 10)
         self.create_subscription(Float32, '/lamp/finger_angle', self.on_finger, 10)
+        self.hopping = False
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(Bool, '/lamp/hopping', self.on_hopping, latched)
         self.get_logger().info(f'config {path}; publishing /lamp/motor_commands')
+
+    def on_hopping(self, msg):
+        self.hopping = bool(msg.data)
 
     def on_finger(self, msg):
         angle = float(msg.data)
-        if not math.isfinite(angle):
+        if self.hopping or not math.isfinite(angle):
             return
         q = pose_from_finger(angle, self.kin, self.q)
         if not self.kin.is_safe(q):          # pose_from_finger clamps, so this is a backstop

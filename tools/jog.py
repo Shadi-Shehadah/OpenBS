@@ -1,7 +1,7 @@
 """Move the motors by hand from the terminal, checked against the linkage.
 
     python -m tools.jog --sim          try it without hardware
-    python -m tools.jog [--port COM3]  real servos via the Waveshare adapter
+    python -m tools.jog [--port COM3] [--cam-port COM4]   real servos (two Waveshare adapters)
 
 Commands (angles in degrees from the CAD pose, like the linkage viewer):
     arm 30          set one motor        (turntable / arm / head)
@@ -10,7 +10,10 @@ Commands (angles in degrees from the CAD pose, like the linkage viewer):
     pitch -20       aim the head at an absolute pitch, keeping the arm
     look 0.35 0.1 0 aim at a point on/above the table (metres, base frame)
     neutral         go to the neutral pose
-    status          positions, head pitch, servo temperature/voltage
+    hop             hop forward (also: hop left, hop right), from the current pose
+    cams            cam angles from rest (lobe up)
+    home            creep the cams forward to rest
+    status          positions, head pitch, servo temperature/voltage (motors and cams)
     off / on        torque off (move by hand) / on
     q               quit (torque off)
 
@@ -26,7 +29,8 @@ import math
 import numpy as np
 
 from lamp.config import MOTORS, load_config
-from lamp.drivers.servos import FakeServoBus, STS3215Bus, UnsafeCommand
+from lamp.drivers.servos import FakeCamBus, FakeServoBus, STS3215Bus, STS3215CamBus, UnsafeCommand
+from lamp.hop import HopError, Hopper, plan_hop
 from lamp.kinematics import LampKinematics, UnreachableError
 from lamp.motion import joint_trajectory
 
@@ -39,10 +43,38 @@ def describe(kin, q) -> str:
     return f"{deg}  |  head pitch {math.degrees(st.head_pitch):+.1f} deg, mouth {np.round(st.head * 1000).astype(int)} mm"
 
 
-def run(bus, kin, line: str, q: np.ndarray) -> np.ndarray:
+def hop_commands(cmd, args, bus, kin, q, cam_bus):
+    """hop / cams / home. Returns the new pose, or None if cmd isn't one of them."""
+    if cmd not in ("hop", "cams", "home"):
+        return None
+    if cam_bus is None:
+        raise HopError("no cam bus: check the second adapter (--cam-port) and hop.bus in robot.yaml")
+
+    def send(p):   # full servo speed for the launch
+        bus.write_positions(dict(zip(MOTORS, p)), speed=0, acc=0)
+
+    hopper = Hopper(cam_bus, send)
+    if cmd == "cams":
+        print("  " + ", ".join(f"{n} {math.degrees(a):6.1f} deg" for n, a in cam_bus.read_angles().items()))
+        return q
+    if cmd == "home":
+        print("  rest error: " + ", ".join(f"{n} {math.degrees(e):+.1f} deg" for n, e in hopper.home().items()))
+        return q
+    kind = args[0] if args else "forward"
+    plan = plan_hop(kin, q, kind)
+    result = hopper.run(plan)
+    print(f"  {kind} hop: {result.duration:.2f} s, rest error "
+          + ", ".join(f"{c} {math.degrees(e):+.1f} deg" for c, e in result.rest_error.items()))
+    return plan.end_pose
+
+
+def run(bus, kin, line: str, q: np.ndarray, cam_bus=None) -> np.ndarray:
     parts = line.split()
     cmd, args = parts[0].lower(), parts[1:]
     goal = q.copy()
+    hopped = hop_commands(cmd, args, bus, kin, q, cam_bus)
+    if hopped is not None:
+        return hopped
     if cmd in MOTORS and len(args) == 1:
         i, a = MOTORS.index(cmd), args[0]
         if a[:2] in ("+=", "-="):                       # nudge: head +=5 / head -=5
@@ -57,13 +89,16 @@ def run(bus, kin, line: str, q: np.ndarray) -> np.ndarray:
         goal = np.array(kin.config.neutral_pose)
     elif cmd == "status":
         print(describe(kin, q))
-        for n, s in bus.read_status().items():
+        status = bus.read_status() | (cam_bus.read_status() if cam_bus else {})
+        for n, s in status.items():
             print(f"  {n:10s} {s.voltage:4.1f} V  {s.temperature:3.0f} C  load {s.load:+.2f}")
-        for f in bus.safety_faults():
+        for f in bus.safety_faults() + (cam_bus.safety_faults() if cam_bus else []):
             print("  SAFETY:", f)
         return q
     elif cmd in ("off", "on"):
         bus.set_torque(cmd == "on")
+        if cam_bus is not None:
+            cam_bus.set_torque(cmd == "on")
         if cmd == "on":   # re-read where the lamp was left
             pos = bus.read_positions()
             q = np.array([pos[n] for n in MOTORS])
@@ -90,10 +125,18 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sim", action="store_true", help="fake servos instead of the adapter")
     ap.add_argument("--port", default=cfg.servo.port)
+    ap.add_argument("--cam-port", default=cfg.hop.bus.port if cfg.hop else None)
     args = ap.parse_args(argv)
 
     kin = LampKinematics(cfg)
     bus = FakeServoBus(cfg, guard=kin.is_safe) if args.sim else STS3215Bus(cfg, guard=kin.is_safe, port=args.port)
+    cam_bus = None
+    if cfg.hop is not None:
+        try:
+            cam_bus = (FakeCamBus(cfg.hop, safety=cfg.safety) if args.sim
+                       else STS3215CamBus(cfg.hop, cfg.safety, port=args.cam_port))
+        except (IOError, ImportError) as e:
+            print(f"cam adapter unavailable ({e}); hop commands disabled")
     try:
         pos = bus.read_positions()
         q = np.array([pos[n] for n in MOTORS])
@@ -103,6 +146,8 @@ def main(argv=None):
             return
         print(describe(kin, q))
         bus.set_torque(True)
+        if cam_bus is not None:
+            cam_bus.set_torque(True)
         while True:
             try:
                 line = input("jog> ").strip()
@@ -116,11 +161,15 @@ def main(argv=None):
                 print(__doc__)
                 continue
             try:
-                q = run(bus, kin, line, q)
-            except (UnsafeCommand, UnreachableError, ValueError) as e:
+                q = run(bus, kin, line, q, cam_bus)
+            except (UnsafeCommand, UnreachableError, HopError, ValueError) as e:
                 print("refused:", e)
     finally:
         try:
+            if cam_bus is not None:
+                cam_bus.stop()
+                cam_bus.set_torque(False)
+                cam_bus.close()
             bus.set_torque(False)
         finally:
             bus.close()

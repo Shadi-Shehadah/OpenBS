@@ -3,7 +3,7 @@
 <package format="3">
   <name>openbs_lamp</name>
   <version>0.1.0</version>
-  <description>ROS 2 nodes for the OpenBS lamp: RealSense hand tracking and pointing control</description>
+  <description>ROS 2 nodes for the OpenBS lamp: RealSense hand tracking, pointing and hopping</description>
   <maintainer email="openbs@todo.todo">OpenBS team</maintainer>
   <license>TODO</license>
 
@@ -11,6 +11,7 @@
   <depend>std_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>cv_bridge</depend>
+  <depend>std_srvs</depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

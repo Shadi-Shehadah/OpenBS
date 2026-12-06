@@ -12,6 +12,7 @@ python -m lamp.main --sim                                # look at a point on th
 python -m lamp.main --sim --target 0.3 -0.25 0
 python -m lamp.main --sim --point videos/video_up.mp4    # follow a pointing finger in a video
 python -m lamp.main --sim --point fake                   # synthetic finger, no camera
+python -m lamp.main --sim --hop forward --hops 2         # hop (also left / right)
 python -m tools.jog --sim                                # drive the motors by hand
 ```
 
@@ -35,6 +36,32 @@ either loop can't close is refused before anything is sent to the servos.
 The lower four-bar reaches toggle (crank and rod in line) at about −7° on the arm
 motor, so the arm limit starts at 0°. The head can only cover a pitch window about
 78° wide, and that window moves with the arm.
+
+## Hopping
+
+Two single-lobe cams in the base, one per side, run on a **second Waveshare adapter**
+(`hop:` in `robot.yaml`), so polling them never delays the arm's commands. One hop is
+exactly one cam revolution, from rest (lobe up) back to rest:
+
+1. the arm crouches (motor 1 near 0°, shade pitched down);
+2. both cams start in one sync-write packet;
+3. the arm extends at full servo speed, finishing just as the lobe points down and
+   lifts the base (5 mm with the starting cam dimensions);
+4. the head whips past its launch pitch and settles back to the start pose;
+5. each cam drops to creep speed `stop_lead_deg` before rest and stops on arrival.
+
+A turn uses one cam: the left cam alone turns the lamp right, so `left` spins only the
+right cam. `lamp/hop.py` holds the plan (pure maths, also drawn by both viewers) and
+the `Hopper` loop that runs it. Hardware bring-up for the cams:
+
+```bash
+python -m tools.servo_scan --bus cams --port COM4   # second adapter; IDs 4 and 5
+python -m tools.calibrate --cams --write            # turn each cam lobe-up, press Enter
+python -m tools.jog --cam-port COM4                 # then: cams, home, hop, hop left
+```
+
+Set `hop.bus.port` to the second adapter's `/dev/serial/by-id/...` path on the Pi, and
+check each cam's `direction` (positive speed must turn it the hopping way).
 
 ## On the Pi (ROS 2 Jazzy + RealSense)
 
@@ -63,6 +90,10 @@ ros2 launch openbs_lamp pointing.launch.py
   ~/.venvs/openbs-vision && ~/.venvs/openbs-vision/bin/pip install mediapipe==0.10.18`
   (0.10.21 has no Pi wheel). Plug the D435 into a blue USB 3 port: `lsusb -t` should
   show 5000M for it, not 480M.
+- `hopper` (start with `hop:=true`, or `hop_sim:=true` for fake cams) owns the cam
+  adapter and offers `/lamp/hop`, `/lamp/hop_left`, `/lamp/hop_right` (`std_srvs/Trigger`):
+  `ros2 service call /lamp/hop std_srvs/srv/Trigger`. During a hop it streams the arm
+  poses on `/lamp/motor_commands` and sets `/lamp/hopping`, which pauses `lamp_controller`.
 - `robot.yaml` is copied into the install folder: rebuild after editing it, or run a
   node with `-p config:=/path/to/robot.yaml`. Don't use `--symlink-install` for this package.
 
@@ -72,7 +103,7 @@ ros2 launch openbs_lamp pointing.launch.py
 2. Plug in the adapter, power the servos, then find the IDs:
    `python -m tools.servo_scan --port COM3` (on the Pi the default in `robot.yaml` is the
    adapter's `/dev/serial/by-id/...` path, which is `/dev/ttyACM0`).
-   Fix `motors:` / `cams:` IDs in `config/robot.yaml` to match.
+   Fix the `motors:` IDs in `config/robot.yaml` to match (cams: see Hopping).
 3. Calibrate: `python -m tools.calibrate --port COM3`. Torque goes off; pose the lamp
    like the CAD reference and press Enter. Add `--write` to save the `cad_tick` values.
 4. Check each motor's `direction`: `python -m tools.jog --port COM3`, then `arm +=5`.
@@ -87,16 +118,17 @@ lamp/config.py             loads robot.yaml (mm/degrees in the file, metres/radi
 lamp/linkage.py            solves the two four-bars from the two motor angles
 lamp/kinematics.py         3D forward kinematics, head pitch, look-at, safety check
 lamp/motion.py             eased joint-space trajectories, "turntable first" sequencing
-lamp/drivers/servos.py     ServoBus interface, FakeServoBus, STS3215Bus (Feetech SDK)
+lamp/drivers/servos.py     motor ServoBus + hop CamBus, fakes, real buses (Feetech SDK)
 lamp/_vendor/scservo_sdk   Feetech's FTServo_Python SDK (MIT), unmodified
 lamp/vision/               pointing interface, finger-angle maths, MediaPipe HandDetector
+lamp/hop.py                cam lift geometry, hop planner, Hopper (runs a hop, stops cams at rest)
 lamp/behavior/point.py     finger angle -> lamp pose
 lamp/sim/viewer.py         matplotlib 3D viewer
 lamp/main.py               entry point
-tools/servo_scan.py        ping the bus and list servo IDs
-tools/calibrate.py         record cad_tick for each motor
+tools/servo_scan.py        ping either adapter and list servo IDs
+tools/calibrate.py         record cad_tick (motors) or rest_tick (cams)
 tools/jog.py               move the motors from the terminal, guarded by the linkage
-ros/openbs_lamp/           ROS 2 package: hand_tracker and lamp_controller nodes, launch file
+ros/openbs_lamp/           ROS 2 package: hand_tracker, lamp_controller, hopper nodes, launch file
 setting_servo.py, test_servo.py   teammates' servo ID / motion scripts (COM12, Windows)
 tests/                     maths, driver and behaviour tests, no hardware needed
 ```

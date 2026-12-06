@@ -32,13 +32,14 @@ setup(
     zip_safe=True,
     maintainer='OpenBS team',
     maintainer_email='openbs@todo.todo',
-    description='ROS 2 nodes for the OpenBS lamp: RealSense hand tracking and pointing control',
+    description='ROS 2 nodes for the OpenBS lamp: RealSense hand tracking, pointing and hopping',
     license='TODO',
     extras_require={'test': ['pytest']},
     entry_points={
         'console_scripts': [
             'hand_tracker = openbs_lamp.hand_tracker_node:main',
             'lamp_controller = openbs_lamp.lamp_controller_node:main',
+            'hopper = openbs_lamp.hop_node:main',
         ],
     },
 )

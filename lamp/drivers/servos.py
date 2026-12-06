@@ -1,8 +1,13 @@
-"""Servo bus: one interface, a fake for --sim, and the real ST3215 bus.
+"""Servo buses: motors (turntable/arm/head) and hop cams, each with a fake.
 
-Everything above this module speaks radians (from the CAD pose) and motor
-names. Ticks and bus IDs exist only here. Two safety layers live in the base
-class, so no backend can skip them:
+The motors and the cams sit on two separate Waveshare adapters (two serial
+ports), so polling the cams during a hop never delays the arm's commands.
+
+Everything above this module speaks radians and names. Ticks and bus IDs exist
+only here. Motor angles are measured from the CAD pose; cam angles from the
+rest position (lobe up), positive in the hopping direction.
+
+Two safety layers live in the motor base class, so no backend can skip them:
   1. each motor is clamped to its software limits;
   2. an optional guard (normally LampKinematics.is_safe) rejects motor
      combinations where the linkage would jam.
@@ -17,12 +22,13 @@ read2ByteTxRx.
 from __future__ import annotations
 
 import math
+import time
 import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Callable
 
-from lamp.config import MOTORS, MotorConfig, RobotConfig
+from lamp.config import MOTORS, HopConfig, MotorConfig, RobotConfig, SafetyConfig
 
 # ST3215 memory table (same addresses in Feetech's sms_sts.py and Waveshare's sts.py)
 ADDR_MODE = 33              # 0 = position, 1 = wheel (continuous)
@@ -32,6 +38,7 @@ ADDR_PRESENT_VOLTAGE = 62   # 0.1 V
 ADDR_PRESENT_TEMPERATURE = 63
 ADDR_PRESENT_CURRENT = 69   # about 6.5 mA per unit
 MAX_TICK = 4095
+SPEED_SIGN = 0x8000          # wheel speed: bit 15 = reverse
 
 
 class UnsafeCommand(ValueError):
@@ -58,11 +65,27 @@ def ticks_to_angle(ticks: int, m: MotorConfig, ticks_per_rev: int) -> float:
     return (ticks - m.cad_tick) * 2 * math.pi / ticks_per_rev / m.direction
 
 
+def encode_speed(speed: int) -> int:
+    """Signed steps/s -> the servo's sign-magnitude speed word."""
+    return min(abs(int(speed)), 0x7FFF) | (SPEED_SIGN if speed < 0 else 0)
+
+
+def safety_faults(status: dict[str, ServoStatus], s: SafetyConfig) -> list[str]:
+    faults = []
+    for name, st in status.items():
+        if st.temperature > s.max_temperature_c:
+            faults.append(f"{name}: {st.temperature:.0f} C > {s.max_temperature_c} C")
+        if st.voltage < s.min_pack_voltage:
+            faults.append(f"{name}: {st.voltage:.2f} V < {s.min_pack_voltage:.2f} V")
+    return faults
+
+
 class ServoBus(ABC):
+    """The three position-controlled motors."""
+
     def __init__(self, config: RobotConfig, guard: Callable[[list[float]], bool] | None = None):
         self.config = config
         self.motors = dict(config.motors)
-        self.cams = dict(config.cams)
         self.guard = guard
         self._commanded: dict[str, float] | None = None
 
@@ -72,7 +95,7 @@ class ServoBus(ABC):
                         acc: int | None = None) -> dict[str, float]:
         """Command motors in one sync write. Angles outside the software limits are
         clamped; a pose the guard rejects raises UnsafeCommand and sends nothing.
-        Returns the angles actually commanded."""
+        speed/acc 0 mean the servo's maximum. Returns the angles actually commanded."""
         clamped = {n: self.motors[n].clamp(a) for n, a in targets.items()}
         if self.guard is not None:
             if self._commanded is None:
@@ -99,28 +122,12 @@ class ServoBus(ABC):
         raw = self._read_ticks([self.motors[n].id for n in names])
         return {n: raw[self.motors[n].id] for n in names}
 
-    def set_cam_speeds(self, speeds: dict[str, int]) -> None:
-        """Wheel-mode speed in steps/s (signed); 0 stops."""
-        self._write_speeds({self.cams[n]: s for n, s in speeds.items()})
-
-    def read_cam_ticks(self, name: str) -> int:
-        """Raw 0..4095 shaft position of a cam, for stopping it lobe-up."""
-        return self._read_ticks([self.cams[name]])[self.cams[name]]
-
     def read_status(self) -> dict[str, ServoStatus]:
-        ids = {**{n: m.id for n, m in self.motors.items()}, **self.cams}
-        raw = self._read_status(list(ids.values()))
-        return {n: raw[i] for n, i in ids.items()}
+        raw = self._read_status([m.id for m in self.motors.values()])
+        return {n: raw[m.id] for n, m in self.motors.items()}
 
     def safety_faults(self) -> list[str]:
-        s = self.config.safety
-        faults = []
-        for name, st in self.read_status().items():
-            if st.temperature > s.max_temperature_c:
-                faults.append(f"{name}: {st.temperature:.0f} C > {s.max_temperature_c} C")
-            if st.voltage < s.min_pack_voltage:
-                faults.append(f"{name}: {st.voltage:.2f} V < {s.min_pack_voltage:.2f} V")
-        return faults
+        return safety_faults(self.read_status(), self.config.safety)
 
     @abstractmethod
     def set_torque(self, enabled: bool) -> None: ...
@@ -137,25 +144,80 @@ class ServoBus(ABC):
     def _read_ticks(self, ids: list[int]) -> dict[int, int]: ...
 
     @abstractmethod
-    def _write_speeds(self, speed_by_id: dict[int, int]) -> None: ...
+    def _read_status(self, ids: list[int]) -> dict[int, ServoStatus]: ...
+
+
+class CamBus(ABC):
+    """The hop cams, in wheel (continuous rotation) mode on their own adapter."""
+
+    def __init__(self, hop: HopConfig, safety: SafetyConfig | None = None):
+        self.hop = hop
+        self.cams = dict(hop.cams)
+        self.safety = safety
+        self.tpr = hop.bus.ticks_per_rev
+
+    def set_speeds(self, speeds: dict[str, int]) -> None:
+        """Steps/s, positive = the hopping direction, 0 stops. All cams in one
+        sync write, so both start (or stop) on the same packet."""
+        if speeds:
+            self._write_speeds({self.cams[n].id: int(v) * self.cams[n].direction for n, v in speeds.items()},
+                               self.hop.acc)
+
+    def stop(self) -> None:
+        self.set_speeds({n: 0 for n in self.cams})
+
+    def read_angles(self, names=None) -> dict[str, float]:
+        """Shaft angle from rest (lobe up), in the hopping direction, 0..2pi."""
+        names = list(names or self.cams)
+        raw = self._read_ticks([self.cams[n].id for n in names])
+        out = {}
+        for n in names:
+            c = self.cams[n]
+            out[n] = ((raw[c.id] - c.rest_tick) * c.direction % self.tpr) * 2 * math.pi / self.tpr
+        return out
+
+    def read_ticks(self, names=None) -> dict[str, int]:
+        names = list(names or self.cams)
+        raw = self._read_ticks([self.cams[n].id for n in names])
+        return {n: raw[self.cams[n].id] for n in names}
+
+    def read_status(self) -> dict[str, ServoStatus]:
+        raw = self._read_status([c.id for c in self.cams.values()])
+        return {n: raw[c.id] for n, c in self.cams.items()}
+
+    def safety_faults(self) -> list[str]:
+        return safety_faults(self.read_status(), self.safety) if self.safety else []
+
+    @abstractmethod
+    def set_torque(self, enabled: bool) -> None: ...
+
+    def close(self) -> None:
+        pass
+
+    @abstractmethod
+    def _write_speeds(self, speed_by_id: dict[int, int], acc: int) -> None: ...
+
+    @abstractmethod
+    def _read_ticks(self, ids: list[int]) -> dict[int, int]: ...
 
     @abstractmethod
     def _read_status(self, ids: list[int]) -> dict[int, ServoStatus]: ...
 
 
+# ---------------------------------------------------------------- fakes
+
 class FakeServoBus(ServoBus):
-    """In-memory bus. Motors reach their target instantly; cams don't move."""
+    """In-memory motors. They reach their target instantly."""
 
     def __init__(self, config: RobotConfig, guard=None, voltage: float = 8.0, temperature: float = 30.0):
         super().__init__(config, guard)
         tpr = config.servo.ticks_per_rev
         self.ticks = {m.id: angle_to_ticks(config.neutral_pose[i], m, tpr)
                       for i, m in enumerate(config.motors[n] for n in MOTORS)}
-        self.ticks.update({i: 2048 for i in self.cams.values()})
-        self.speeds: dict[int, int] = {}
         self.torque = False
         self.status = ServoStatus(voltage, temperature, 0.0, 0.0)
         self.writes = 0
+        self.history: list[tuple[int, int, dict[int, int]]] = []   # (speed, acc, ticks) per write
 
     def set_torque(self, enabled: bool) -> None:
         self.torque = enabled
@@ -163,16 +225,73 @@ class FakeServoBus(ServoBus):
     def _write_ticks(self, ticks_by_id, speed, acc):
         self.ticks.update(ticks_by_id)
         self.writes += 1
+        self.history.append((speed, acc, dict(ticks_by_id)))
 
     def _read_ticks(self, ids):
         return {i: self.ticks[i] for i in ids}
 
-    def _write_speeds(self, speed_by_id):
-        self.speeds.update(speed_by_id)
+    def _read_status(self, ids):
+        return {i: self.status for i in ids}
+
+
+class FakeCamBus(CamBus):
+    """Cams that turn at the commanded speed, integrated against `clock`.
+
+    `latency` delays every speed change (a crude stand-in for the bus round
+    trip and the servo's acceleration), so stop logic is tested against
+    overshoot, not a perfect motor. `stuck` names cams that never move."""
+
+    def __init__(self, hop: HopConfig, clock=time.monotonic, latency: float = 0.0,
+                 stuck=(), start_ticks: dict[str, int] | None = None, safety=None):
+        super().__init__(hop, safety)
+        self.clock = clock
+        self.latency = latency
+        self.stuck = {self.cams[n].id for n in stuck}
+        start_ticks = start_ticks or {}
+        self.pos = {c.id: float(start_ticks.get(n, c.rest_tick)) for n, c in self.cams.items()}
+        self.speed = {c.id: 0.0 for c in self.cams.values()}
+        self.pending: list[tuple[float, int, float]] = []          # (apply_at, id, speed)
+        self.speed_writes: list[dict[int, int]] = []
+        self.torque = False
+        self._t = clock()
+        self.status = ServoStatus(8.0, 30.0, 0.0, 0.0)
+
+    def _integrate(self, t):
+        dt = t - self._t
+        if dt > 0:
+            for i in self.pos:
+                if i not in self.stuck:
+                    self.pos[i] += self.speed[i] * dt
+            self._t = t
+
+    def _advance(self):
+        now = self.clock()
+        due = sorted(p for p in self.pending if p[0] <= now)
+        self.pending = [p for p in self.pending if p[0] > now]
+        for at, sid, v in due:
+            self._integrate(at)
+            self.speed[sid] = v
+        self._integrate(now)
+
+    def set_torque(self, enabled: bool) -> None:
+        self.torque = enabled
+
+    def _write_speeds(self, speed_by_id, acc):
+        self._advance()
+        self.speed_writes.append(dict(speed_by_id))
+        for sid, v in speed_by_id.items():
+            self.pending.append((self.clock() + self.latency, sid, float(v)))
+        self._advance()
+
+    def _read_ticks(self, ids):
+        self._advance()
+        return {i: int(round(self.pos[i])) % self.tpr for i in ids}
 
     def _read_status(self, ids):
         return {i: self.status for i in ids}
 
+
+# ---------------------------------------------------------------- real hardware
 
 def load_sdk():
     """Return the servo SDK module, with a `packet(port)` factory added.
@@ -195,30 +314,20 @@ def load_sdk():
         raise ImportError(f"servo SDK unavailable: {error} (pip install pyserial)") from error
 
 
-class STS3215Bus(ServoBus):
-    """ST3215 / STS3215 servos through a Waveshare bus servo adapter.
+class _SdkLink:
+    """One Waveshare adapter: port, packet handler and checked SDK calls."""
 
-    Not yet run against hardware: check tools/servo_scan.py first, then
-    tools/jog.py with small moves."""
-
-    def __init__(self, config: RobotConfig, guard=None, sdk=None, port=None):
-        super().__init__(config, guard)
+    def __init__(self, sdk, port: str, baudrate: int):
         self.sdk = sdk or load_sdk()
-        self.port = self.sdk.PortHandler(port or config.servo.port)
+        self.port = self.sdk.PortHandler(port)
         if not self.port.openPort():
             raise IOError(f"cannot open {self.port.getPortName()}")
-        if not self.port.setBaudRate(config.servo.baudrate):
-            raise IOError(f"cannot set baud rate {config.servo.baudrate}")
+        if not self.port.setBaudRate(baudrate):
+            self.port.closePort()
+            raise IOError(f"cannot set baud rate {baudrate} on {port}")
         self.pkt = self.sdk.packet(self.port)
-        # Cams are optional during bring-up: drop any that don't answer, with a warning.
-        for name, sid in list(self.cams.items()):
-            if self.ping(sid) is None:
-                warnings.warn(f"cam {name} (id {sid}) not found on the bus; cam commands for it are disabled")
-                del self.cams[name]
-            else:
-                self._check(self.pkt.WheelMode(sid), f"wheel mode {name} (id {sid})")
 
-    def _check(self, result, what: str):
+    def check(self, result, what: str):
         """SDK calls return (comm, err) or (value, comm, err)."""
         comm, err = result[-2], result[-1]
         if comm != self.sdk.COMM_SUCCESS:
@@ -231,15 +340,16 @@ class STS3215Bus(ServoBus):
         model, comm, _ = self.pkt.ping(sid)
         return model if comm == self.sdk.COMM_SUCCESS else None
 
-    def set_torque(self, enabled: bool) -> None:
-        for sid in [m.id for m in self.motors.values()] + list(self.cams.values()):
-            self._check(self.pkt.write1ByteTxRx(sid, ADDR_TORQUE_ENABLE, int(enabled)), f"torque id {sid}")
+    def set_torque(self, ids, enabled: bool) -> None:
+        for sid in ids:
+            self.check(self.pkt.write1ByteTxRx(sid, ADDR_TORQUE_ENABLE, int(enabled)), f"torque id {sid}")
 
-    def _write_ticks(self, ticks_by_id, speed, acc):
+    def sync_write(self, params: dict[int, tuple[int, int, int]]) -> None:
+        """{id: (position, speed word, acc)} in one packet (SyncWritePosEx)."""
         g = self.pkt.groupSyncWrite
         try:
-            for sid, tick in ticks_by_id.items():
-                if not self.pkt.SyncWritePosEx(sid, tick, speed, acc):
+            for sid, (pos, speed, acc) in params.items():
+                if not self.pkt.SyncWritePosEx(sid, pos, speed, acc):
                     raise IOError(f"sync write: could not add id {sid}")
             comm = g.txPacket()
             if comm != self.sdk.COMM_SUCCESS:
@@ -247,23 +357,84 @@ class STS3215Bus(ServoBus):
         finally:
             g.clearParam()
 
-    def _read_ticks(self, ids):
-        return {i: self._check(self.pkt.ReadPos(i), f"read position id {i}") for i in ids}
+    def read_ticks(self, ids):
+        return {i: self.check(self.pkt.ReadPos(i), f"read position id {i}") for i in ids}
 
-    def _write_speeds(self, speed_by_id):
-        for sid, speed in speed_by_id.items():
-            self._check(self.pkt.WriteSpec(sid, speed, 0), f"wheel speed id {sid}")
-
-    def _read_status(self, ids):
+    def read_status(self, ids):
         out = {}
         for i in ids:
-            v = self._check(self.pkt.read1ByteTxRx(i, ADDR_PRESENT_VOLTAGE), f"voltage id {i}")
-            t = self._check(self.pkt.read1ByteTxRx(i, ADDR_PRESENT_TEMPERATURE), f"temperature id {i}")
-            ld = self._check(self.pkt.read2ByteTxRx(i, ADDR_PRESENT_LOAD), f"load id {i}")
-            cu = self._check(self.pkt.read2ByteTxRx(i, ADDR_PRESENT_CURRENT), f"current id {i}")
+            v = self.check(self.pkt.read1ByteTxRx(i, ADDR_PRESENT_VOLTAGE), f"voltage id {i}")
+            t = self.check(self.pkt.read1ByteTxRx(i, ADDR_PRESENT_TEMPERATURE), f"temperature id {i}")
+            ld = self.check(self.pkt.read2ByteTxRx(i, ADDR_PRESENT_LOAD), f"load id {i}")
+            cu = self.check(self.pkt.read2ByteTxRx(i, ADDR_PRESENT_CURRENT), f"current id {i}")
             load = (-(ld & 0x3FF) if ld & 0x400 else ld) / 1000.0
             out[i] = ServoStatus(v / 10.0, float(t), load, (cu & 0x7FFF) * 0.0065)
         return out
 
     def close(self) -> None:
         self.port.closePort()
+
+
+class STS3215Bus(ServoBus):
+    """The motors, through the first Waveshare adapter (config `servo`).
+
+    Not yet run against hardware: check tools/servo_scan.py first, then
+    tools/jog.py with small moves."""
+
+    def __init__(self, config: RobotConfig, guard=None, sdk=None, port=None):
+        super().__init__(config, guard)
+        self.link = _SdkLink(sdk, port or config.servo.port, config.servo.baudrate)
+        self.sdk, self.port, self.pkt = self.link.sdk, self.link.port, self.link.pkt
+
+    def ping(self, sid: int) -> int | None:
+        return self.link.ping(sid)
+
+    def set_torque(self, enabled: bool) -> None:
+        self.link.set_torque([m.id for m in self.motors.values()], enabled)
+
+    def _write_ticks(self, ticks_by_id, speed, acc):
+        self.link.sync_write({sid: (tick, speed, acc) for sid, tick in ticks_by_id.items()})
+
+    def _read_ticks(self, ids):
+        return self.link.read_ticks(ids)
+
+    def _read_status(self, ids):
+        return self.link.read_status(ids)
+
+    def close(self) -> None:
+        self.link.close()
+
+
+class STS3215CamBus(CamBus):
+    """The hop cams, through the second Waveshare adapter (config `hop.bus`).
+
+    Cams that don't answer are dropped with a warning, so the rest of the lamp
+    can be brought up before the base is wired."""
+
+    def __init__(self, hop: HopConfig, safety: SafetyConfig | None = None, sdk=None, port=None):
+        super().__init__(hop, safety)
+        self.link = _SdkLink(sdk, port or hop.bus.port, hop.bus.baudrate)
+        self.sdk, self.port, self.pkt = self.link.sdk, self.link.port, self.link.pkt
+        for name, cam in list(self.cams.items()):
+            if self.link.ping(cam.id) is None:
+                warnings.warn(f"cam {name} (id {cam.id}) not found on {hop.bus.port}; it is disabled")
+                del self.cams[name]
+            else:
+                self.link.check(self.pkt.WheelMode(cam.id), f"wheel mode {name} (id {cam.id})")
+
+    def set_torque(self, enabled: bool) -> None:
+        self.link.set_torque([c.id for c in self.cams.values()], enabled)
+
+    def _write_speeds(self, speed_by_id, acc):
+        # In wheel mode the position field is ignored and the speed field sets
+        # the rotation speed, so SyncWritePosEx starts every cam in one packet.
+        self.link.sync_write({sid: (0, encode_speed(v), acc) for sid, v in speed_by_id.items()})
+
+    def _read_ticks(self, ids):
+        return self.link.read_ticks(ids)
+
+    def _read_status(self, ids):
+        return self.link.read_status(ids)
+
+    def close(self) -> None:
+        self.link.close()

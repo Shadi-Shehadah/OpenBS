@@ -7,10 +7,10 @@ Items marked **TBD** are not settled. Update this file when they are.
 ## Commands
 
 - `python -m pytest`: all tests, no hardware needed
-- `python -m lamp.main --sim [--target X Y Z | --point fake|webcam|VIDEO]`: run against fakes plus the 3D viewer
+- `python -m lamp.main --sim [--target X Y Z | --point fake|webcam|VIDEO | --hop forward|left|right]`: run against fakes plus the 3D viewer
 - `python -m lamp.main ...`: the same on real hardware
-- `python -m tools.servo_scan [--port COM3]`: list servo IDs on the bus
-- `python -m tools.calibrate [--write]`: record each motor's `cad_tick` with the lamp in the CAD pose
+- `python -m tools.servo_scan [--bus cams] [--port COM3]`: list servo IDs on the motor (or cam) adapter
+- `python -m tools.calibrate [--cams] [--write]`: record each motor's `cad_tick` (lamp in the CAD pose), or each cam's `rest_tick` (lobe up)
 - `python -m tools.jog [--sim]`: move motors from the terminal, guarded by the linkage
 - On the Pi: `ros2 launch realsense2_camera rs_launch.py` (keep running), then in `~/openbs_ws` only: `colcon build --packages-select openbs_lamp && source install/setup.bash && ros2 launch openbs_lamp pointing.launch.py`
 
@@ -43,12 +43,14 @@ Items marked **TBD** are not settled. Update this file when they are.
 - **Power:** Pi on a 5.1 V, 5 A buck into the header. Set `usb_max_current_enable=1` and `PSU_MAX_CURRENT=5000`. Servos get their own regulator with a shared ground. Each servo stalls at about 2.5 A. Stop at about 3.5 V per cell.
 - **MediaPipe:** legacy `mp.solutions` API. 0.10.21 on laptops; on the Pi 0.10.18, the newest with an aarch64 cp312 wheel installed in the venv `~/.venvs/openbs-vision` (`--system-site-packages`), not with `--user`: it pulls scipy 1.17, OpenCV 4.11 and protobuf 4.25, which would shadow the system packages for everyone on the shared `openbs` account. `pointing.launch.py` runs `hand_tracker` with that venv's Python via `prefix`.
 
-## Hop mechanism (not yet in code)
+## Hop mechanism
 
-- One single-lobe cam per side, spinning one way. Starting dimensions: shaft 20 mm up, hub radius 15 mm, lift radius 25 mm, lift arc about 70°.
+- One single-lobe cam per side, spinning one way only (wheel mode), on a **second Waveshare adapter** (`hop.bus`), separate from the motors. Cam IDs (4, 5) stay unique across both adapters. Starting dimensions: shaft 20 mm up, hub radius 15 mm, lift radius 25 mm (5 mm lift), lift arc 70°. All TBD in `robot.yaml` `hop:`.
 - Feet: PTFE or ball caster at the front, rubber at the back.
-- Cycle: crouch, start the cams with one sync write while extending the arm, overshoot the head and settle, then stop each cam lobe-up using `ServoBus.read_cam_ticks`.
-- Turning: hop with one cam. The left cam alone turns the lamp right.
+- Code: `lamp/hop.py`. `plan_hop` times motor keyframes against the cam (crouch before the cams start, full extension at lobe-down, head overshoot, settle back to the start pose) and checks every pose with `is_safe`. Hop poses are given as (arm, shade pitch). `Hopper.run` streams poses, starts the cams in one sync write, tracks each cam's travel and stops it one revolution later: creep speed from `stop_lead_deg` before rest, so cams finish early rather than late (overshooting rest can't be undone without another hop). It refuses to start unless the cams are at rest (`Hopper.home` creeps them there). Hops drive the motors at speed 0 / acc 0 (servo maximum).
+- Turning: hop with one cam. The left cam alone turns the lamp right, so a `left` hop spins `cam_right`.
+- Cam angles in code are from rest, positive in the hopping direction; `CamBus` applies each cam's `direction` and `rest_tick`. Wheel speed is sign-magnitude (bit 15), see `encode_speed`.
+- Untested on hardware: real hop dynamics (the 5 mm static lift may not leave the table), `stop_lead_deg`, cam directions and the second adapter's port.
 
 ## Known issues
 

@@ -34,6 +34,7 @@ class PortHandler:
 class Servo:
     def __init__(self, pos=2048):
         self.mem = {33: 0, 40: 0, 56: pos, 60: 0, 62: 81, 63: 31, 69: 0}
+        self.speed = 0      # wheel-mode speed, steps/s (signed)
 
 
 BUS: dict[int, Servo] = {}          # tests fill this with the servos "on the wire"
@@ -53,7 +54,12 @@ class _GroupSyncWrite:
     def txPacket(self):
         self.packets.append(dict(self.data))
         for sid, (acc, lo, hi, _, _, slo, shi) in self.data.items():
-            if sid in BUS:
+            if sid not in BUS:
+                continue
+            if BUS[sid].mem[33] == 1:                # wheel mode: the speed field sets rotation
+                word = slo | (shi << 8)
+                BUS[sid].speed = -(word & 0x7FFF) if word & 0x8000 else word
+            else:
                 BUS[sid].mem[56] = lo | (hi << 8)    # servo "arrives" instantly
         return COMM_SUCCESS
 

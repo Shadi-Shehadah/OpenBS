@@ -51,9 +51,44 @@ motors:
   # Head motor (motor 2): on the disc plate, drives the upper black link.
   head:      {id: 3, min_deg: -70,  max_deg: 70,  direction: 1, cad_tick: 2048}
 
-cams:
-  cam_left:  {id: 4}
-  cam_right: {id: 5}      # optional; one centre cam is the fallback
+# ---------------------------------------------------------------- hop
+# Two single-lobe cams in the base, one per side, on a SECOND Waveshare adapter
+# so cam polling never competes with the arm's bus traffic. Each hop is exactly
+# one cam revolution: rest (lobe up) -> lobe strikes the table and lifts the
+# base -> rest again. Both cams = hop forward; one cam = turn (the left cam
+# alone turns the lamp right).
+hop:
+  bus:
+    port: /dev/ttyACM1    # TBD  plug in the 2nd adapter, then use its /dev/serial/by-id path
+    baudrate: 1000000
+  #   id:        unique across BOTH adapters so servo_scan output is unambiguous
+  #   direction: +1/-1 so that positive speed turns the cam the hopping way
+  #   rest_tick: shaft reading with the lobe straight up. tools/calibrate.py --cams
+  cams:
+    cam_left:  {id: 4, direction: 1,  rest_tick: 2048}
+    cam_right: {id: 5, direction: -1, rest_tick: 2048}   # mirrored mounting
+  cam:                    # starting dimensions, TBD from CAD
+    shaft_height: 20      # table -> cam shaft
+    hub_radius: 15
+    lift_radius: 25       # lobe tip; lift = 25 - 20 = 5 mm
+    lift_arc_deg: 70      # width of the lobe
+  track: 100              # TBD  distance between the two cams
+  speed: 3000             # cam speed while hopping, steps/s (one rev = 4096 steps)
+  acc: 0                  # 0 = servo maximum
+  creep_speed: 300        # slow final approach to the rest position
+  stop_lead_deg: 20       # cut the speed this far before rest, then creep. Tune on hardware.
+  rest_tolerance_deg: 4
+  # Motor poses, with the head given as shade pitch (deg, + up) so the shade
+  # stays meaningful whatever the arm does. The arm crouches near 0 (the
+  # four-bar toggles at -7) and launches upward.
+  crouch: {arm: 3,  pitch: -40}
+  launch: {arm: 45, pitch: 10}
+  overshoot_pitch: 28     # head whips past the launch pitch, then settles
+  timing:                 # seconds
+    crouch: 0.6           # start pose -> crouch
+    extend: 0.2           # crouch -> launch, finishing as the lobe peaks
+    overshoot: 0.15
+    settle: 0.8           # back to the start pose
 
 neutral_pose_deg: {turntable: 0, arm: 20, head: 0}
 

@@ -68,11 +68,44 @@ class SafetyConfig:
 
 
 @dataclass(frozen=True)
+class CamConfig:
+    name: str
+    id: int
+    direction: int = 1
+    rest_tick: int = 2048
+
+
+@dataclass(frozen=True)
+class CamProfileConfig:
+    shaft_height: float         # m
+    hub_radius: float
+    lift_radius: float
+    lift_arc: float             # rad
+
+
+@dataclass(frozen=True)
+class HopConfig:
+    bus: ServoBusConfig
+    cams: dict[str, CamConfig]
+    cam: CamProfileConfig
+    track: float                # m
+    speed: int                  # steps/s
+    acc: int
+    creep_speed: int
+    stop_lead: float            # rad
+    rest_tolerance: float       # rad
+    crouch: tuple[float, float]     # (arm, pitch) rad
+    launch: tuple[float, float]
+    overshoot_pitch: float
+    timing: dict[str, float]
+
+
+@dataclass(frozen=True)
 class RobotConfig:
     linkage: LinkageGeometry
     servo: ServoBusConfig
     motors: dict[str, MotorConfig]
-    cams: dict[str, int]
+    hop: HopConfig | None
     neutral_pose: tuple[float, ...]
     safety: SafetyConfig
     source: Path | None = field(default=None, compare=False)
@@ -109,8 +142,25 @@ def load_config(path: str | Path | None = None) -> RobotConfig:
         linkage=linkage,
         servo=ServoBusConfig(**raw["servo"]),
         motors=motors,
-        cams={name: int(c["id"]) for name, c in raw.get("cams", {}).items()},
+        hop=_load_hop(raw["hop"], raw["servo"]["ticks_per_rev"]) if "hop" in raw else None,
         neutral_pose=tuple(math.radians(raw["neutral_pose_deg"][n]) for n in MOTORS),
         safety=SafetyConfig(**raw["safety"]),
         source=path,
+    )
+
+
+def _load_hop(h: dict, ticks_per_rev: int) -> HopConfig:
+    d = math.radians
+    pose = lambda p: (d(p["arm"]), d(p["pitch"]))
+    return HopConfig(
+        bus=ServoBusConfig(ticks_per_rev=ticks_per_rev, **h["bus"]),
+        cams={n: CamConfig(name=n, id=int(c["id"]), direction=int(c.get("direction", 1)),
+                           rest_tick=int(c.get("rest_tick", 2048))) for n, c in h["cams"].items()},
+        cam=CamProfileConfig(h["cam"]["shaft_height"] * MM, h["cam"]["hub_radius"] * MM,
+                             h["cam"]["lift_radius"] * MM, d(h["cam"]["lift_arc_deg"])),
+        track=h["track"] * MM,
+        speed=int(h["speed"]), acc=int(h.get("acc", 0)), creep_speed=int(h["creep_speed"]),
+        stop_lead=d(h["stop_lead_deg"]), rest_tolerance=d(h["rest_tolerance_deg"]),
+        crouch=pose(h["crouch"]), launch=pose(h["launch"]), overshoot_pitch=d(h["overshoot_pitch"]),
+        timing={k: float(v) for k, v in h["timing"].items()},
     )

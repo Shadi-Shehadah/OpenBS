@@ -28,7 +28,8 @@ LINKS = [  # (a, b, colour, width)
 
 
 def show(kin: LampKinematics, pose=None, target=None, path=None, trajectory=None,
-         interval_ms: int = 40, block: bool = True):
+         interval_ms: int = 40, block: bool = True, lifts=None):
+    """lifts: base lift (m) per trajectory frame, from the hop cams."""
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
     from matplotlib.widgets import Slider
@@ -42,7 +43,16 @@ def show(kin: LampKinematics, pose=None, target=None, path=None, trajectory=None
     ax.set_xlim(-span, span); ax.set_ylim(-span, span); ax.set_zlim(0, 2 * span)
     ax.set_xlabel("x forward (m)"); ax.set_ylabel("y left (m)"); ax.set_zlabel("z up (m)")
     ax.set_box_aspect((1, 1, 1))
-    ax.plot([0, 0], [0, 0], [0, kin.h0], color="black", linewidth=3)
+    (pillar,) = ax.plot([0, 0], [0, 0], [0, kin.h0], color="black", linewidth=3)
+    cams = []
+    if kin.config.hop is not None:   # the two cams, drawn as discs either side of the base
+        hop = kin.config.hop
+        r, zc = hop.cam.lift_radius, hop.cam.shaft_height
+        a = np.linspace(0, 2 * math.pi, 40)
+        for side in (1, -1):
+            y = side * hop.track / 2
+            cams.append((ax.plot(r * np.cos(a), np.full_like(a, y), zc + r * np.sin(a),
+                                 color="saddlebrown", linewidth=2)[0], y))
 
     lines = [ax.plot([], [], [], color=c, linewidth=w, solid_capstyle="round")[0] for _, _, c, w in LINKS]
     (beam,) = ax.plot([], [], [], color="gold", linestyle=":", linewidth=2)
@@ -63,18 +73,24 @@ def show(kin: LampKinematics, pose=None, target=None, path=None, trajectory=None
         s_ax = fig.add_axes([0.20, 0.15 - 0.05 * i, 0.65, 0.03])
         sliders.append(Slider(s_ax, name, math.degrees(m.min), math.degrees(m.max), valinit=math.degrees(pose[i])))
 
-    def draw(q):
+    def draw(q, lift=0.0):
+        pillar.set_data_3d([0, 0], [0, 0], [lift, kin.h0 + lift])
+        for line, y in cams:
+            hop = kin.config.hop
+            a = np.linspace(0, 2 * math.pi, 40)
+            r, zc = hop.cam.lift_radius, hop.cam.shaft_height + lift
+            line.set_data_3d(r * np.cos(a), np.full_like(a, y), zc + r * np.sin(a))
         try:
             st = kin.forward(q)
         except LinkageError as e:
             status.set_text(str(e))
             fig.canvas.draw_idle()
             return
-        status.set_text("")
+        status.set_text(f"base lift {lift * 1000:.1f} mm" if lift else "")
         for line, (a, b, _, _) in zip(lines, LINKS):
             pa, pb = st.points[a], st.points[b]
-            line.set_data_3d([pa[0], pb[0]], [pa[1], pb[1]], [pa[2], pb[2]])
-        o, d = st.head, st.look_direction
+            line.set_data_3d([pa[0], pb[0]], [pa[1], pb[1]], [pa[2] + lift, pb[2] + lift])
+        o, d = st.head + np.array([0, 0, lift]), st.look_direction
         t = -o[2] / d[2] if d[2] < -1e-3 else span
         end = o + d * t
         beam.set_data_3d([o[0], end[0]], [o[1], end[1]], [o[2], end[2]])
@@ -98,7 +114,7 @@ def show(kin: LampKinematics, pose=None, target=None, path=None, trajectory=None
             playing["on"] = True
             for s, v in zip(sliders, np.degrees(traj[k])):
                 s.set_val(v)
-            draw(traj[k])
+            draw(traj[k], float(lifts[k]) if lifts is not None else 0.0)
             playing["on"] = False
             return lines
 

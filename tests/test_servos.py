@@ -3,8 +3,8 @@ import math
 import pytest
 
 from lamp.config import load_config
-from lamp.drivers.servos import (FakeServoBus, STS3215Bus, UnsafeCommand, angle_to_ticks,
-                                 ticks_to_angle)
+from lamp.drivers.servos import (FakeCamBus, FakeServoBus, STS3215Bus, STS3215CamBus, UnsafeCommand,
+                                 angle_to_ticks, encode_speed, ticks_to_angle)
 from lamp.kinematics import LampKinematics
 from tests import fake_stservo as sdk
 
@@ -21,8 +21,6 @@ def bus(cfg):
     sdk.BUS.clear()
     for m in cfg.motors.values():
         sdk.BUS[m.id] = sdk.Servo(m.cad_tick)
-    for sid in cfg.cams.values():
-        sdk.BUS[sid] = sdk.Servo()
     kin = LampKinematics(cfg)
     b = STS3215Bus(cfg, guard=kin.is_safe, sdk=sdk, port="TEST")
     yield b
@@ -47,10 +45,9 @@ def test_tick_outside_servo_range_is_an_error(cfg):
 
 # ---------------------------------------------------------------- real bus over the fake SDK
 
-def test_opens_port_and_puts_cams_in_wheel_mode(cfg, bus):
+def test_opens_motor_port(cfg, bus):
     assert bus.port.is_open and bus.port.baudrate == cfg.servo.baudrate
-    for sid in cfg.cams.values():
-        assert sdk.BUS[sid].mem[33] == 1
+    assert bus.port.port_name == "TEST"
 
 
 def test_sync_write_sends_one_packet_and_servos_follow(cfg, bus):
@@ -69,21 +66,11 @@ def test_limits_are_clamped(cfg, bus):
     assert sent["arm"] == pytest.approx(cfg.motor("arm").min)
 
 
-def test_missing_cams_warn_instead_of_failing(cfg):
-    sdk.BUS.clear()
-    for m in cfg.motors.values():
-        sdk.BUS[m.id] = sdk.Servo(m.cad_tick)
-    with pytest.warns(UserWarning, match="cam_left"):
-        b = STS3215Bus(cfg, sdk=sdk, port="TEST")
-    assert b.cams == {}
-
-
 def test_guard_blocks_linkage_jam(cfg):
     sdk.BUS.clear()
     for m in cfg.motors.values():
         sdk.BUS[m.id] = sdk.Servo(m.cad_tick)
-    with pytest.warns(UserWarning):
-        b = STS3215Bus(cfg, guard=lambda q: False, sdk=sdk, port="TEST")
+    b = STS3215Bus(cfg, guard=lambda q: False, sdk=sdk, port="TEST")
     before = dict(sdk.BUS[cfg.motor("arm").id].mem)
     with pytest.raises(UnsafeCommand):
         b.write_positions({"arm": D(30)})
@@ -104,9 +91,62 @@ def test_torque_and_status(cfg, bus):
     assert bus.safety_faults() == []
 
 
-def test_cam_speed(cfg, bus):
-    bus.set_cam_speeds({"cam_left": 800})
-    assert ("WriteSpec", cfg.cams["cam_left"], 800, 0) in bus.pkt.calls
+# ---------------------------------------------------------------- cam bus (second adapter)
+
+@pytest.fixture
+def cam_bus(cfg):
+    sdk.BUS.clear()
+    for c in cfg.hop.cams.values():
+        sdk.BUS[c.id] = sdk.Servo(c.rest_tick)
+    b = STS3215CamBus(cfg.hop, cfg.safety, sdk=sdk, port="CAMS")
+    yield b
+    b.close()
+
+
+def test_cam_bus_uses_its_own_port_and_wheel_mode(cfg, cam_bus):
+    assert cam_bus.port.port_name == "CAMS" and cam_bus.port.baudrate == cfg.hop.bus.baudrate
+    assert all(sdk.BUS[c.id].mem[33] == 1 for c in cfg.hop.cams.values())
+
+
+def test_speed_word_sign_bit():
+    assert encode_speed(800) == 800
+    assert encode_speed(-800) == 0x8000 | 800
+    assert encode_speed(0) == 0
+
+
+def test_both_cams_start_in_one_packet_with_their_directions(cfg, cam_bus):
+    cam_bus.set_speeds({"cam_left": 3000, "cam_right": 3000})
+    pkts = cam_bus.pkt.groupSyncWrite.packets
+    assert len(pkts) == 1
+    for c in cfg.hop.cams.values():
+        assert sdk.BUS[c.id].speed == 3000 * c.direction    # mirrored cam spins the other way
+    cam_bus.stop()
+    assert all(sdk.BUS[c.id].speed == 0 for c in cfg.hop.cams.values())
+
+
+def test_cam_angles_measured_from_rest_in_hop_direction(cfg, cam_bus):
+    left, right = cfg.hop.cams["cam_left"], cfg.hop.cams["cam_right"]
+    sdk.BUS[left.id].mem[56] = (left.rest_tick + 1024 * left.direction) % 4096
+    sdk.BUS[right.id].mem[56] = (right.rest_tick + 1024 * right.direction) % 4096
+    ang = cam_bus.read_angles()
+    assert ang["cam_left"] == pytest.approx(math.pi / 2)
+    assert ang["cam_right"] == pytest.approx(math.pi / 2)
+
+
+def test_missing_cam_warns_and_is_dropped(cfg):
+    sdk.BUS.clear()
+    sdk.BUS[cfg.hop.cams["cam_left"].id] = sdk.Servo()
+    with pytest.warns(UserWarning, match="cam_right"):
+        b = STS3215CamBus(cfg.hop, sdk=sdk, port="CAMS")
+    assert list(b.cams) == ["cam_left"]
+
+
+def test_fake_cam_bus_turns_with_time(cfg):
+    t = [0.0]
+    b = FakeCamBus(cfg.hop, clock=lambda: t[0])
+    b.set_speeds({"cam_left": 1024})          # a quarter turn per second
+    t[0] = 1.0
+    assert b.read_angles(["cam_left"])["cam_left"] == pytest.approx(math.pi / 2, abs=0.01)
 
 
 # ---------------------------------------------------------------- fake bus
@@ -140,3 +180,16 @@ def test_vendored_sdk_has_every_call_the_driver_uses():
     pkt = real.sms_sts(real.PortHandler("unused"))          # no I/O until a packet is sent
     assert pkt.SyncWritePosEx(2, 3000, 1500, 50)
     assert pkt.groupSyncWrite.data_dict[2] == [50, 3000 & 0xFF, 3000 >> 8, 0, 0, 1500 & 0xFF, 1500 >> 8]
+
+
+# ---------------------------------------------------------------- tools
+
+def test_calibrate_updates_motor_and_cam_ticks(cfg, tmp_path):
+    from tools.calibrate import update_yaml
+    p = tmp_path / "robot.yaml"
+    p.write_text(cfg.source.read_text())
+    update_yaml(p, "cad_tick", {"arm": 1234})
+    update_yaml(p, "rest_tick", {"cam_right": 777})
+    new = load_config(p)
+    assert new.motor("arm").cad_tick == 1234 and new.motor("head").cad_tick == cfg.motor("head").cad_tick
+    assert new.hop.cams["cam_right"].rest_tick == 777
