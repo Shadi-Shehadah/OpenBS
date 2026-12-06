@@ -69,7 +69,7 @@
   #camImg { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 8px; display: block; }
   #camOff { width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; border: 1.5px dashed var(--line); display: flex; align-items: center; justify-content: center; color: var(--muted); text-align: center; padding: 12px; }
   #camAngle { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  #followBtn.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+  #reverseBtn.on, #followBtn.on { background: var(--ok); border-color: var(--ok); color: #fff; }
   #camErr { color: var(--bad); font-size: 12px; margin-top: 8px; white-space: pre-wrap; }
   .compass circle { fill: none; stroke: var(--line); stroke-width: 4; }
   .compass line { stroke: var(--ok); stroke-width: 5; stroke-linecap: round; }
@@ -104,6 +104,7 @@
           <div class="small" id="camInfo" style="color:var(--muted);font-size:12px"></div>
           <div id="followBox" style="margin-top:12px">
             <button id="followBtn" title="Select one servo first. Finger straight up = where it is now; tilt the finger to turn it.">Drive with gesture</button>
+            <button id="reverseBtn" title="Flip which way the servo turns when you tilt your finger. Works while driving.">Reverse</button>
             <div class="small" id="followInfo" style="color:var(--muted);font-size:12px;margin-top:6px"></div>
           </div>
           <div id="camErr"></div>
@@ -240,6 +241,9 @@ function renderCamera(c) {
   fb.textContent = f ? `Stop gesture drive (${f.key})` : "Drive with gesture";
   fb.className = f ? "on" : "";
   fb.disabled = !f && !c.on;
+  const rb = $("#reverseBtn");
+  rb.textContent = c.follow_reversed ? "Reversed ✓" : "Reverse";
+  rb.className = c.follow_reversed ? "on" : "";
   $("#followInfo").textContent = f
     ? `${f.key}: goal ${f.target} (finger up = ${f.anchor}, ±${c.follow_range_deg}°)`
     : (c.on ? "select one servo, then press" : "turn the camera on first");
@@ -313,6 +317,7 @@ $("#followBtn").onclick = () => {
   const on = !(state && state.camera && state.camera.follow);
   post("/api/follow", {on, selected: [...selected]});
 };
+$("#reverseBtn").onclick = () => post("/api/follow_reverse");
 document.addEventListener("keydown", e => { if (e.key === "Escape") post("/api/stop_all"); });
 spinLabel();
 poll();

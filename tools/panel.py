@@ -120,6 +120,7 @@ class Panel:
         f = self.follow
         return self.camera.status() | {
             "follow_enabled": bool(self.follow_cfg["enabled"]), "follow_range_deg": self.follow_cfg["range_deg"],
+            "follow_reversed": self.follow_cfg["direction"] < 0,
             "follow": None if f is None else {"key": f"{f['key'][0]}{f['key'][1]}", "anchor": f["anchor"],
                                               "target": f["last"]}}
 
@@ -143,6 +144,18 @@ class Panel:
             r = self.follow_cfg["range_deg"]
             return (f"gesture drives {key[0]}{key[1]}: finger up = here ({anchor}), "
                     f"tilt left/right = up to {r:g} deg either way")
+
+    def reverse_follow(self) -> str:
+        """Flip which way the servo turns for a finger tilt. While driving, the anchor moves
+        so the servo stays where it is instead of jumping to the mirror position."""
+        with self.lock:
+            self._contact()
+            self.follow_cfg["direction"] = -self.follow_cfg["direction"]
+            f = self.follow
+            if f is not None:
+                f["anchor"] = max(0, min(TICKS - 1, 2 * f["last"] - f["anchor"]))
+            return ("gesture drive reversed" if self.follow_cfg["direction"] < 0 else "gesture drive direction normal") \
+                + " (until the panel restarts; gui.camera.follow.direction in robot.yaml keeps it)"
 
     def follow_step(self) -> bool:
         """Move the followed servo toward the finger. True if it was sent a new goal."""
@@ -294,6 +307,8 @@ def make_handler(panel: Panel):
                     msg = panel.set_camera(bool(body.get("on")))
                 elif self.path == "/api/follow":
                     msg = panel.set_follow(bool(body.get("on")), list(body.get("selected", [])))
+                elif self.path == "/api/follow_reverse":
+                    msg = panel.reverse_follow()
                 else:
                     return self._json(404, {"error": "not found"})
                 self._json(200, {"ok": True, "message": msg})

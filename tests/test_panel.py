@@ -218,3 +218,19 @@ def test_gesture_drive_needs_camera_and_config():
     finally:
         p.close()
         sdk.PORT_BUSES.clear()
+
+
+def test_reverse_flips_direction_without_a_jump(follow_setup):
+    p, cam, _ = follow_setup
+    head = sdk.PORT_BUSES["SIM-M"][1]
+    p.set_follow(True, ["m1"])
+    cam.angle = 120.0                                  # 30 deg left
+    p.follow_step()
+    assert head.mem[56] == 792 + 341
+    p.reverse_follow()
+    assert p.state()["camera"]["follow_reversed"]
+    assert not p.follow_step() and head.mem[56] == 792 + 341      # same finger, no jump
+    cam.angle = 130.0                                  # further left now turns it back
+    assert p.follow_step() and head.mem[56] == 792 + 341 - 114
+    p.reverse_follow()
+    assert not p.state()["camera"]["follow_reversed"]
