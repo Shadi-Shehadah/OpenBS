@@ -34,11 +34,15 @@ class LinkageGeometry:
 @dataclass(frozen=True)
 class MotorConfig:
     name: str
-    id: int
+    id: int | None              # None: no servo fitted, the joint stays at min (== max)
     min: float = -math.pi       # rad from CAD pose
     max: float = math.pi
     direction: int = 1
     cad_tick: int = 2048
+
+    @property
+    def fitted(self) -> bool:
+        return self.id is not None
 
     def clamp(self, angle: float) -> float:
         return min(self.max, max(self.min, angle))
@@ -113,6 +117,11 @@ class RobotConfig:
     def motor(self, name: str) -> MotorConfig:
         return self.motors[name]
 
+    @property
+    def fitted_motors(self) -> dict[str, MotorConfig]:
+        """Motors with a servo on the bus (a joint without one is held fixed)."""
+        return {n: m for n, m in self.motors.items() if m.fitted}
+
 
 def load_config(path: str | Path | None = None) -> RobotConfig:
     path = Path(path or os.environ.get("OPENBS_CONFIG") or DEFAULT_PATH)
@@ -131,7 +140,11 @@ def load_config(path: str | Path | None = None) -> RobotConfig:
 
     motors = {}
     for name in MOTORS:
-        m = raw["motors"][name]
+        m = raw["motors"][name] or {}
+        if m.get("id") is None:          # no servo fitted: pin the joint
+            fixed = math.radians(m.get("fixed_deg", 0))
+            motors[name] = MotorConfig(name=name, id=None, min=fixed, max=fixed)
+            continue
         motors[name] = MotorConfig(
             name=name, id=int(m["id"]),
             min=math.radians(m.get("min_deg", -180)), max=math.radians(m.get("max_deg", 180)),

@@ -30,10 +30,10 @@ def calibrate_motors(cfg, port):
     try:
         bus.set_torque(False)
         input("Torque off. Put the lamp in the CAD pose, then press Enter...")
-        ticks = bus.read_ticks(MOTORS)
+        ticks = bus.read_ticks()          # fitted motors only
     finally:
         bus.close()
-    for n in MOTORS:
+    for n in ticks:
         print(f"  {n}: cad_tick: {ticks[n]}")
         m = cfg.motor(n)
         for lim in (m.min, m.max):   # warn if the limits would leave the servo's 0..4095 range

@@ -1,4 +1,4 @@
-"""Servo buses: motors (turntable/arm/head) and hop cams, each with a fake.
+"""Servo buses: motors (turntable/arm/head; the turntable may be absent) and hop cams, each with a fake.
 
 The motors and the cams sit on two separate Waveshare adapters (two serial
 ports), so polling the cams during a hop never delays the arm's commands.
@@ -81,11 +81,13 @@ def safety_faults(status: dict[str, ServoStatus], s: SafetyConfig) -> list[str]:
 
 
 class ServoBus(ABC):
-    """The three position-controlled motors."""
+    """The position-controlled motors. A joint without a servo (config id: null)
+    is held at its fixed angle: it reads as that angle and is never sent."""
 
     def __init__(self, config: RobotConfig, guard: Callable[[list[float]], bool] | None = None):
         self.config = config
         self.motors = dict(config.motors)
+        self.fitted = config.fitted_motors
         self.guard = guard
         self._commanded: dict[str, float] | None = None
 
@@ -104,27 +106,32 @@ class ServoBus(ABC):
             if not self.guard([pose[n] for n in MOTORS]):
                 raise UnsafeCommand("refused: " + ", ".join(f"{n} {math.degrees(pose[n]):.1f} deg" for n in MOTORS))
         tpr = self.config.servo.ticks_per_rev
-        ticks = {self.motors[n].id: angle_to_ticks(a, self.motors[n], tpr) for n, a in clamped.items()}
+        ticks = {self.motors[n].id: angle_to_ticks(a, self.motors[n], tpr)
+                 for n, a in clamped.items() if n in self.fitted}
         s = self.config.servo
-        self._write_ticks(ticks, s.speed if speed is None else speed, s.acc if acc is None else acc)
+        if ticks:
+            self._write_ticks(ticks, s.speed if speed is None else speed, s.acc if acc is None else acc)
         if self._commanded is not None:
             self._commanded.update(clamped)
         return clamped
 
     def read_positions(self, names=None) -> dict[str, float]:
         names = list(names or self.motors)
-        ticks = self._read_ticks([self.motors[n].id for n in names])
+        fitted = [n for n in names if n in self.fitted]
+        ticks = self._read_ticks([self.motors[n].id for n in fitted]) if fitted else {}
         tpr = self.config.servo.ticks_per_rev
-        return {n: ticks_to_angle(ticks[self.motors[n].id], self.motors[n], tpr) for n in names}
+        return {n: ticks_to_angle(ticks[self.motors[n].id], self.motors[n], tpr) if n in self.fitted
+                else self.motors[n].min for n in names}
 
     def read_ticks(self, names=None) -> dict[str, int]:
-        names = list(names or self.motors)
+        """Raw ticks of the fitted motors (a joint without a servo has none)."""
+        names = [n for n in (names or self.motors) if n in self.fitted]
         raw = self._read_ticks([self.motors[n].id for n in names])
         return {n: raw[self.motors[n].id] for n in names}
 
     def read_status(self) -> dict[str, ServoStatus]:
-        raw = self._read_status([m.id for m in self.motors.values()])
-        return {n: raw[m.id] for n, m in self.motors.items()}
+        raw = self._read_status([m.id for m in self.fitted.values()])
+        return {n: raw[m.id] for n, m in self.fitted.items()}
 
     def safety_faults(self) -> list[str]:
         return safety_faults(self.read_status(), self.config.safety)
@@ -213,7 +220,7 @@ class FakeServoBus(ServoBus):
         super().__init__(config, guard)
         tpr = config.servo.ticks_per_rev
         self.ticks = {m.id: angle_to_ticks(config.neutral_pose[i], m, tpr)
-                      for i, m in enumerate(config.motors[n] for n in MOTORS)}
+                      for i, m in enumerate(config.motors[n] for n in MOTORS) if m.fitted}
         self.torque = False
         self.status = ServoStatus(voltage, temperature, 0.0, 0.0)
         self.writes = 0
@@ -390,7 +397,7 @@ class STS3215Bus(ServoBus):
         return self.link.ping(sid)
 
     def set_torque(self, enabled: bool) -> None:
-        self.link.set_torque([m.id for m in self.motors.values()], enabled)
+        self.link.set_torque([m.id for m in self.fitted.values()], enabled)
 
     def _write_ticks(self, ticks_by_id, speed, acc):
         self.link.sync_write({sid: (tick, speed, acc) for sid, tick in ticks_by_id.items()})

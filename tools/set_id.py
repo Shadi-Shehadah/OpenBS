@@ -3,7 +3,7 @@
     python -m tools.set_id --to 2                    the only servo on the bus -> ID 2
     python -m tools.set_id --from 1 --to 2           a specific servo
     python -m tools.set_id --to 4 --bus cams         on the cam adapter
-    python -m tools.set_id --to turntable            ID from robot.yaml by name (motor or cam)
+    python -m tools.set_id --to head                 ID from robot.yaml by name (motor or cam)
 
 Connect ONE new servo at a time: every ST3215 ships as ID 1, so two new ones
 on the bus answer together and can't be told apart. Without --from the tool
@@ -52,7 +52,7 @@ def set_id(pkt, sdk, old: int, new: int, scan_ids=range(254)) -> None:
 def resolve(cfg, target: str) -> int:
     if target.isdigit():
         return int(target)
-    names = {n: m.id for n, m in cfg.motors.items()}
+    names = {n: m.id for n, m in cfg.fitted_motors.items()}
     if cfg.hop:
         names |= {n: c.id for n, c in cfg.hop.cams.items()}
     if target not in names:

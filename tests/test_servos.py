@@ -193,3 +193,40 @@ def test_calibrate_updates_motor_and_cam_ticks(cfg, tmp_path):
     new = load_config(p)
     assert new.motor("arm").cad_tick == 1234 and new.motor("head").cad_tick == cfg.motor("head").cad_tick
     assert new.hop.cams["cam_right"].rest_tick == 777
+
+
+# ---------------------------------------------------------------- build without a turntable
+
+@pytest.fixture
+def pinned():
+    from lamp.config import DEFAULT_PATH
+    c = load_config(DEFAULT_PATH)               # the real file: turntable id: null
+    assert not c.motor("turntable").fitted
+    return c
+
+
+def test_missing_turntable_is_pinned_and_never_sent(pinned):
+    kin = LampKinematics(pinned)
+    sdk.BUS.clear()
+    for m in pinned.fitted_motors.values():
+        sdk.BUS[m.id] = sdk.Servo(m.cad_tick)
+    b = STS3215Bus(pinned, guard=kin.is_safe, sdk=sdk, port="TEST")
+    try:
+        assert set(b.read_positions()) == {"turntable", "arm", "head"}
+        assert b.read_positions()["turntable"] == 0.0
+        sent = b.write_positions({"turntable": D(45), "arm": D(20), "head": 0.0})
+        assert sent["turntable"] == 0.0                         # clamped to the fixed angle
+        assert set(b.read_ticks()) == {"arm", "head"} == set(b.read_status())
+        b.set_torque(True)
+        assert set(sdk.BUS) == {m.id for m in pinned.fitted_motors.values()}
+    finally:
+        b.close()
+
+
+def test_look_at_without_turntable_keeps_heading(pinned):
+    from lamp.kinematics import UnreachableError
+    kin = LampKinematics(pinned)
+    q = kin.look_at([0.35, 0.0, 0.0])                            # straight ahead: fine
+    assert q[0] == 0.0
+    with pytest.raises(UnreachableError):
+        kin.look_at([0.0, 0.35, 0.0])                            # to the side: needs the turntable

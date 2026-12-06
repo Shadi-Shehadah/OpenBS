@@ -21,7 +21,8 @@ Without `--sim` the same code drives the real STS3215 servos.
 
 ## Mechanism
 
-Three motors: **turntable** (yaw), **arm** and **head**. The arm and head motors
+Three joints: **turntable** (yaw), **arm** and **head**. The current build has no
+turntable servo (`id: null` in `robot.yaml`), so it is held at 0° and the lamp always faces +x. The arm and head motors
 don't drive joints directly; each turns the crank of a four-bar linkage:
 
 - Lower four-bar: arm motor crank M1–P, rod P–R, disc plate turning about the elbow E
@@ -110,6 +111,36 @@ ros2 launch openbs_lamp pointing.launch.py
    The plate should tip forward. If a motor moves the wrong way, set `direction: -1`.
 5. Then run `python -m lamp.main --port COM3 --target 0.35 0.1 0`.
 
+## Servo control panel (browser)
+
+Raw servo control by ID with buttons: cards for every servo on both adapters, nudge,
+go to a position, spin the feet, hold/free, and a STOP ALL button (also Esc). No linkage
+check, so it's for bring-up. It listens only on the Pi; an ssh tunnel brings it to the
+laptop, and closing ssh stops it:
+
+```bash
+ssh -L 8080:localhost:8080 openbs@100.76.1.39 "cd ~/openbs_ws/src/OpenBS && python3 -m tools.panel"
+# then open http://localhost:8080        (python -m tools.panel --sim: no hardware)
+```
+
+**Gesture detection** is a section of the same page: Turn on / Turn off runs MediaPipe
+hand tracking on the camera and shows the annotated feed with the finger angle. It reads
+the RealSense through ROS (`gui.camera.source: ros`, so `rs_launch.py` must be running) or
+a camera device directly (`source: 0` or `/dev/video4`). It needs the MediaPipe venv and ROS
+in the panel's shell:
+
+```bash
+ssh -L 8080:localhost:8080 openbs@100.76.1.39 "source /opt/ros/jazzy/setup.bash && cd ~/openbs_ws/src/OpenBS && ~/.venvs/openbs-vision/bin/python -m tools.panel"
+```
+
+It only shows the gesture for now; nothing moves from it. `gui.camera.enabled: false`
+removes the section.
+
+If the browser goes quiet for `gui.deadman_s` (tab closed, laptop asleep), everything the
+panel moved is stopped and its torque turned off. Nothing starts it automatically; set
+`gui.enabled: false` in `robot.yaml` to make it refuse to start. Don't run it alongside
+`jog`, `tools.motor` or the ROS hopper: one program per adapter.
+
 ## Layout
 
 ```
@@ -120,7 +151,8 @@ lamp/kinematics.py         3D forward kinematics, head pitch, look-at, safety ch
 lamp/motion.py             eased joint-space trajectories, "turntable first" sequencing
 lamp/drivers/servos.py     motor ServoBus + hop CamBus, fakes, real buses (Feetech SDK)
 lamp/_vendor/scservo_sdk   Feetech's FTServo_Python SDK (MIT), unmodified
-lamp/vision/               pointing interface, finger-angle maths, MediaPipe HandDetector
+lamp/vision/               pointing interface, finger-angle maths, MediaPipe HandDetector,
+                           GestureWorker (switchable detection thread for the panel)
 lamp/hop.py                cam lift geometry, hop planner, Hopper (runs a hop, stops cams at rest)
 lamp/behavior/point.py     finger angle -> lamp pose
 lamp/sim/viewer.py         matplotlib 3D viewer
@@ -128,6 +160,9 @@ lamp/main.py               entry point
 tools/servo_scan.py        ping either adapter and list servo IDs
 tools/calibrate.py         record cad_tick (motors) or rest_tick (cams)
 tools/jog.py               move the motors from the terminal, guarded by the linkage
+tools/motor.py             raw per-servo control by ID on either adapter (bring-up, no linkage check)
+tools/panel.py, panel.html the same in a browser (gui: in robot.yaml; enabled: false turns it off)
+tools/set_id.py            change a servo's bus ID
 ros/openbs_lamp/           ROS 2 package: hand_tracker, lamp_controller, hopper nodes, launch file
 setting_servo.py, test_servo.py   teammates' servo ID / motion scripts (COM12, Windows)
 tests/                     maths, driver and behaviour tests, no hardware needed

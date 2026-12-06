@@ -38,6 +38,11 @@ class Servo:
 
 
 BUS: dict[int, Servo] = {}          # tests fill this with the servos "on the wire"
+PORT_BUSES: dict[str, dict[int, Servo]] = {}   # optional: a separate bus per port name
+
+
+def bus_for(port_handler) -> dict[int, Servo]:
+    return PORT_BUSES.get(port_handler.port_name, BUS)
 
 
 class _GroupSyncWrite:
@@ -53,14 +58,15 @@ class _GroupSyncWrite:
 
     def txPacket(self):
         self.packets.append(dict(self.data))
+        bus = bus_for(self.ph.portHandler)
         for sid, (acc, lo, hi, _, _, slo, shi) in self.data.items():
-            if sid not in BUS:
+            if sid not in bus:
                 continue
-            if BUS[sid].mem[33] == 1:                # wheel mode: the speed field sets rotation
+            if bus[sid].mem[33] == 1:                # wheel mode: the speed field sets rotation
                 word = slo | (shi << 8)
-                BUS[sid].speed = -(word & 0x7FFF) if word & 0x8000 else word
+                bus[sid].speed = -(word & 0x7FFF) if word & 0x8000 else word
             else:
-                BUS[sid].mem[56] = lo | (hi << 8)    # servo "arrives" instantly
+                bus[sid].mem[56] = lo | (hi << 8)    # servo "arrives" instantly
         return COMM_SUCCESS
 
     def clearParam(self):
@@ -74,7 +80,7 @@ class sms_sts:
         self.calls = []
 
     def _servo(self, sid):
-        return BUS.get(sid)
+        return bus_for(self.portHandler).get(sid)
 
     def ping(self, sid):
         return (777, COMM_SUCCESS, 0) if self._servo(sid) else (0, COMM_RX_TIMEOUT, 0)
@@ -86,12 +92,25 @@ class sms_sts:
     def SyncWritePosEx(self, sid, position, speed, acc):
         return self.groupSyncWrite.addParam(sid, [acc, position & 0xFF, position >> 8, 0, 0, speed & 0xFF, speed >> 8])
 
+    def WritePosEx(self, sid, position, speed, acc):
+        self.calls.append(("WritePosEx", sid, position, speed, acc))
+        s = self._servo(sid)
+        if not s:
+            return COMM_RX_TIMEOUT, 0
+        if s.mem[33] == 0 and s.mem[40] == 1:     # position mode with torque: arrives instantly
+            s.mem[56] = position
+        s.mem[42] = position
+        return COMM_SUCCESS, 0
+
     def WheelMode(self, sid):
         return self.write1ByteTxRx(sid, 33, 1)
 
     def WriteSpec(self, sid, speed, acc):
         self.calls.append(("WriteSpec", sid, speed, acc))
-        return (COMM_SUCCESS, 0) if self._servo(sid) else (COMM_RX_TIMEOUT, 0)
+        s = self._servo(sid)
+        if s and s.mem[33] == 1:
+            s.speed = speed
+        return (COMM_SUCCESS, 0) if s else (COMM_RX_TIMEOUT, 0)
 
     def write1ByteTxRx(self, sid, addr, value):
         s = self._servo(sid)
@@ -100,7 +119,8 @@ class sms_sts:
         if addr == 5:                     # ID register: the servo answers at its new ID from now on
             if s.mem.get(55, 1) != 0:
                 return COMM_SUCCESS, 1        # EEPROM locked: real servos reject the write
-            BUS[value] = BUS.pop(sid)
+            bus = bus_for(self.portHandler)
+            bus[value] = bus.pop(sid)
             return COMM_SUCCESS, 0
         s.mem[addr] = value
         return COMM_SUCCESS, 0

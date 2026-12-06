@@ -21,10 +21,10 @@ def main(argv=None):
 
     bus_cfg = cfg.servo if args.bus == "motors" else cfg.hop.bus
     port_name, baud = args.port or bus_cfg.port, args.baud or bus_cfg.baudrate
-    expected = ({m.id: n for n, m in cfg.motors.items()} if args.bus == "motors"
+    expected = ({m.id: n for n, m in cfg.fitted_motors.items()} if args.bus == "motors"
                 else {c.id: n for n, c in cfg.hop.cams.items()})
     elsewhere = ({c.id: n for n, c in cfg.hop.cams.items()} if args.bus == "motors" and cfg.hop
-                 else {m.id: n for n, m in cfg.motors.items()})
+                 else {m.id: n for n, m in cfg.fitted_motors.items()})
 
     sdk = load_sdk()
     port = sdk.PortHandler(port_name)

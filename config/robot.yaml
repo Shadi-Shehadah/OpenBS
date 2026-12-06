@@ -38,17 +38,21 @@ servo:
   acc: 50                 # default acceleration, units of 100 steps/s^2
 
 # Motor angles are measured FROM THE CAD POSE, as in the linkage viewer.
-#   id:        bus ID (TBD, confirm with tools/servo_scan.py)
+#   id:        bus ID (confirm with tools/servo_scan.py). id: null = no servo
+#              fitted: the joint is held at fixed_deg (default 0) and never sent.
 #   cad_tick:  servo reading when the mechanism is in the CAD pose.
 #              Set with tools/calibrate.py. 2048 is a placeholder.
 #   direction: +1 or -1, so that positive angles match the viewer
 #   min/max:   software limits, enforced in the servo driver
 motors:
-  turntable: {id: 1, min_deg: -170, max_deg: 170, direction: 1, cad_tick: 2048}
+  # No turntable on the current build (2026-12-06): the lamp always faces +x.
+  # To fit one: {id: 1, min_deg: -170, max_deg: 170, direction: 1, cad_tick: 2048}
+  turntable: {id: null, fixed_deg: 0}
   # Arm motor (motor 1): base crank. The crank and rod line up at about -7 deg
   # (toggle). Below 0 the arm stalls and then reverses, so stay above it.
   arm:       {id: 2, min_deg: 0,    max_deg: 60,  direction: 1, cad_tick: 2048}
   # Head motor (motor 2): on the disc plate, drives the upper black link.
+  # The lower servo was set to ID 2 on 2026-12-06; the upper one still ships as ID 1.
   head:      {id: 3, min_deg: -70,  max_deg: 70,  direction: 1, cad_tick: 2048}
 
 # ---------------------------------------------------------------- hop
@@ -59,7 +63,7 @@ motors:
 # alone turns the lamp right).
 hop:
   bus:
-    port: /dev/ttyACM1    # TBD  plug in the 2nd adapter, then use its /dev/serial/by-id path
+    port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C93208131-if00   # feet adapter (ttyACM1)
     baudrate: 1000000
   #   id:        unique across BOTH adapters so servo_scan output is unambiguous
   #   direction: +1/-1 so that positive speed turns the cam the hopping way
@@ -96,3 +100,18 @@ safety:
   max_temperature_c: 65
   min_cell_voltage: 3.5
   cells: 2                # TBD  2S or 3S pack
+
+# ---------------------------------------------------------------- web control panel
+# tools/panel.py: raw servo control in a browser (no linkage check, bring-up only).
+# Nothing starts it automatically. enabled: false makes it refuse to start.
+gui:
+  enabled: true
+  host: 127.0.0.1         # local only: reach it through `ssh -L 8080:localhost:8080`
+  port: 8080
+  deadman_s: 5.0          # no browser contact for this long -> stop spins, torque off (browsers slow hidden tabs to ~1 poll/s)
+  camera:                 # gesture detection, switched on/off from the panel
+    enabled: true         # false: the panel has no camera section
+    source: ros           # ros (RealSense ROS driver) | device index (0) or path (/dev/video4)
+    topic: /camera/camera/color/image_raw
+    mirror: false
+    max_fps: 15

@@ -105,7 +105,7 @@ class LampKinematics:
         passes through the target (aimed from the shade neck)."""
         current = np.asarray(self.config.neutral_pose if current is None else current, dtype=float)
         tx, ty, tz = target_xyz
-        yaw = math.atan2(ty, tx)
+        yaw = self.config.motor("turntable").clamp(math.atan2(ty, tx))   # pinned turntable: fixed heading
         arm = current[1]
         lo, hi = self._head_range()
 
