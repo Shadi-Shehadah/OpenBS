@@ -17,6 +17,11 @@ Raw control by bus ID on both adapters: NO linkage check, bring-up only.
 If the browser stops polling for gui.deadman_s (tab closed, laptop asleep,
 network gone), every servo the panel moved is stopped and its torque turned off.
 
+Gesture drive: with the camera on, select one servo and press "Drive with
+gesture": finger straight up holds it where it was, tilting the finger turns it
+(up to gui.camera.follow.range_deg either way). Off by default at every start;
+gui.camera.follow.enabled: false removes the button.
+
 To disable: set gui.enabled: false in config/robot.yaml (gui.camera.enabled:
 false drops just the camera). Nothing starts the panel automatically (no
 service), so it only runs while you run it.
@@ -40,7 +45,8 @@ PAGE = Path(__file__).with_name("panel.html")
 GUI_DEFAULTS = {"enabled": False, "host": "127.0.0.1", "port": 8080, "deadman_s": 2.0}
 CAMERA_DEFAULTS = {"enabled": False, "source": "ros", "topic": "/camera/camera/color/image_raw",
                    "mirror": False, "max_fps": 15}
-COMMANDS = ("go", "spin", "stop", "hold", "free", "speed", "info")
+FOLLOW_DEFAULTS = {"enabled": False, "range_deg": 45, "deadband_deg": 2, "direction": 1}
+COMMANDS = ("go", "spin", "stop", "hold", "free", "speed", "info", "center")
 ADAPTER_NAMES = {"m": "Articulation", "c": "Feet"}
 
 
@@ -48,7 +54,17 @@ def gui_settings(cfg) -> dict:
     raw = yaml.safe_load(Path(cfg.source).read_text(encoding="utf-8")) if cfg.source else {}
     gui = GUI_DEFAULTS | (raw.get("gui") or {})
     gui["camera"] = CAMERA_DEFAULTS | (gui.get("camera") or {})
+    gui["camera"]["follow"] = FOLLOW_DEFAULTS | (gui["camera"].get("follow") or {})
     return gui
+
+
+def follow_target(anchor: int, angle_deg: float, follow: dict) -> int:
+    """Servo tick for a finger angle: pointing straight up (+90 deg) holds the servo at
+    anchor; tilting the finger left or right turns it the same number of degrees, up to
+    range_deg either way (direction -1 flips it). Always inside 0..4095."""
+    off = (angle_deg - 90 + 180) % 360 - 180            # -180..180, 0 = finger up
+    off = max(-follow["range_deg"], min(follow["range_deg"], off)) * follow["direction"]
+    return max(0, min(TICKS - 1, anchor + round(off * TICKS / 360)))
 
 
 def make_camera(cam: dict, sim: bool):
@@ -68,9 +84,11 @@ class Panel:
     """Thread-safe wrapper around MotorTool for the HTTP handler, plus the deadman."""
 
     def __init__(self, tool: MotorTool, deadman_s: float = 2.0, sim: bool = False, clock=time.monotonic,
-                 camera=None):
+                 camera=None, follow: dict | None = None):
         self.tool, self.deadman_s, self.sim, self.clock = tool, deadman_s, sim, clock
         self.camera = camera            # GestureWorker or None
+        self.follow_cfg = FOLLOW_DEFAULTS | (follow or {})
+        self.follow = None              # while driving: {"key", "anchor", "last"}
         self.lock = threading.Lock()
         self.keys = tool.scan()
         self.last_seen = clock()
@@ -94,7 +112,62 @@ class Panel:
                     "speed": self.tool.speed, "adapters": {l: ADAPTER_NAMES.get(l, l) for l in self.tool.pkts},
                     "limits": {"nudge_deg": MAX_NUDGE_DEG, "spin": MAX_SPIN, "ticks": TICKS},
                     "notice": self.notice,
-                    "camera": self.camera.status() if self.camera else None}
+                    "camera": self._camera_state()}
+
+    def _camera_state(self):
+        if self.camera is None:
+            return None
+        f = self.follow
+        return self.camera.status() | {
+            "follow_enabled": bool(self.follow_cfg["enabled"]), "follow_range_deg": self.follow_cfg["range_deg"],
+            "follow": None if f is None else {"key": f"{f['key'][0]}{f['key'][1]}", "anchor": f["anchor"],
+                                              "target": f["last"]}}
+
+    # ---- gesture follow: one servo turns with the finger
+    def set_follow(self, on: bool, selected: list[str]) -> str:
+        with self.lock:
+            self._contact()
+            if not on:
+                was, self.follow = self.follow, None
+                return "gesture drive off" + (f": {was['key'][0]}{was['key'][1]} holds where it is" if was else "")
+            if self.camera is None or not self.follow_cfg["enabled"]:
+                raise ValueError("gesture drive is disabled (gui.camera.follow.enabled in robot.yaml)")
+            if not self.camera.running:
+                raise ValueError("turn the camera on first")
+            if len(selected) != 1:
+                raise ValueError("select exactly one servo for the gesture to drive")
+            key = self.tool.select(selected)[0]
+            anchor = self.tool.pos(key)
+            self.tool.move_to(key, anchor)              # torque on, holding here
+            self.follow = {"key": key, "anchor": anchor, "last": anchor}
+            r = self.follow_cfg["range_deg"]
+            return (f"gesture drives {key[0]}{key[1]}: finger up = here ({anchor}), "
+                    f"tilt left/right = up to {r:g} deg either way")
+
+    def follow_step(self) -> bool:
+        """Move the followed servo toward the finger. True if it was sent a new goal."""
+        with self.lock:
+            f = self.follow
+            if f is None:
+                return False
+            status = self.camera.status()
+            if not status["on"]:
+                self.follow = None
+                self.notice = "camera stopped: gesture drive off"
+                return False
+            if not status["hand"]:
+                return False                            # no hand: hold the last goal
+            target = follow_target(f["anchor"], status["angle_deg"], self.follow_cfg)
+            if abs(target - f["last"]) < self.follow_cfg["deadband_deg"] * TICKS / 360:
+                return False
+            try:
+                self.tool.move_to(f["key"], target)
+            except (RuntimeError, ValueError) as e:
+                self.follow = None
+                self.notice = f"gesture drive off: {e}"
+                return False
+            f["last"] = target
+            return True
 
     def set_camera(self, on: bool) -> str:
         if self.camera is None:
@@ -107,6 +180,7 @@ class Panel:
             except GestureError as e:
                 raise RuntimeError(str(e)) from e
             return "gesture detection on"
+        self.follow = None
         self.camera.stop()
         return "gesture detection off"
 
@@ -128,6 +202,7 @@ class Panel:
     def stop_all(self) -> str:
         with self.lock:
             self._contact()
+            self.follow = None
             problems = self.tool.stop_all()
         return "stopped, torque off" + (": " + "; ".join(problems) if problems else "")
 
@@ -148,6 +223,7 @@ class Panel:
         with self.lock:
             if self.tripped or not self.tool.touched or self.clock() - self.last_seen < self.deadman_s:
                 return False
+            self.follow = None
             problems = self.tool.stop_all()
             if self.camera is not None:
                 self.camera.stop()
@@ -216,6 +292,8 @@ def make_handler(panel: Panel):
                     msg = panel.rescan()
                 elif self.path == "/api/camera":
                     msg = panel.set_camera(bool(body.get("on")))
+                elif self.path == "/api/follow":
+                    msg = panel.set_follow(bool(body.get("on")), list(body.get("selected", [])))
                 else:
                     return self._json(404, {"error": "not found"})
                 self._json(200, {"ok": True, "message": msg})
@@ -256,13 +334,15 @@ def main(argv=None):
         tool = MotorTool(load_sdk(), ports, cfg.servo.baudrate, names)
         if not tool.pkts:
             return "no adapter could be opened"
-    panel = Panel(tool, gui["deadman_s"], sim=args.sim, camera=make_camera(gui["camera"], args.sim))
+    panel = Panel(tool, gui["deadman_s"], sim=args.sim, camera=make_camera(gui["camera"], args.sim),
+                  follow=gui["camera"]["follow"])
     server = ThreadingHTTPServer((args.host, args.port), make_handler(panel))
     stop = threading.Event()
 
     def deadman():
-        while not stop.wait(0.25):
-            panel.check_deadman()
+        while not stop.wait(0.2):                       # also paces gesture drive: 5 goals/s at most
+            if not panel.check_deadman():
+                panel.follow_step()
 
     threading.Thread(target=deadman, daemon=True).start()
     print(f"{'SIMULATED ' if args.sim else ''}servo panel on http://{args.host}:{args.port}  "

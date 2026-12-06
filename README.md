@@ -133,8 +133,14 @@ in the panel's shell:
 ssh -L 8080:localhost:8080 openbs@100.76.1.39 "source /opt/ros/jazzy/setup.bash && cd ~/openbs_ws/src/OpenBS && ~/.venvs/openbs-vision/bin/python -m tools.panel"
 ```
 
-It only shows the gesture for now; nothing moves from it. `gui.camera.enabled: false`
-removes the section.
+**Drive with gesture** (off at every start): select one servo and press it. Finger straight
+up holds the servo where it was; tilting the finger left or right turns it the same amount,
+up to `gui.camera.follow.range_deg` (45°) either way. Losing the hand holds the last goal;
+STOP ALL, the deadman or turning the camera off end it. `gui.camera.follow.enabled: false`
+removes the button, `gui.camera.enabled: false` the whole section.
+
+**Center here** (or `center` in `tools/motor.py`) makes one servo's current position read
+2048, stored in the servo, when it sits too near the 0/4095 edge to move.
 
 If the browser goes quiet for `gui.deadman_s` (tab closed, laptop asleep), everything the
 panel moved is stopped and its torque turned off. Nothing starts it automatically; set

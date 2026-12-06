@@ -91,3 +91,24 @@ def test_vanished_adapter_is_a_runtime_error(tool, monkeypatch):
     monkeypatch.setattr(tool.pkts["m"], "ReadPos", gone)
     with pytest.raises(RuntimeError, match="adapter error"):
         tool.read_state(("m", 2))
+
+
+def test_center_makes_here_the_middle_and_keeps_torque(tool):
+    sdk.BUS[2].mem[56] = 4074
+    tool.handle("m2")
+    tool.handle("hold")
+    out = tool.handle("center")
+    assert "was 4074, now 2048" in out
+    assert sdk.BUS[2].mem[56] == 2048 and sdk.BUS[2].mem[40] == 1
+    tool.handle("+10")                                  # room to move again
+    assert sdk.BUS[2].mem[56] == 2048 + 114
+
+
+def test_center_one_at_a_time_and_not_while_spinning(tool):
+    tool.handle("m2 m3")
+    with pytest.raises(ValueError, match="one servo"):
+        tool.handle("center")
+    tool.handle("m3")
+    tool.handle("spin 300")
+    with pytest.raises(ValueError, match="spinning"):
+        tool.handle("center")

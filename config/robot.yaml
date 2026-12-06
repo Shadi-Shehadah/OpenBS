@@ -115,3 +115,8 @@ gui:
     topic: /camera/camera/color/image_raw
     mirror: false
     max_fps: 15
+    follow:               # "Drive with gesture": one selected servo turns with the finger (off at every start)
+      enabled: true       # false: no gesture-drive button
+      range_deg: 45       # finger tilted this far from straight up = servo this far from where it started
+      deadband_deg: 2     # ignore finger jitter smaller than this
+      direction: 1        # -1 if the servo turns the wrong way

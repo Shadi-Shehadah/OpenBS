@@ -122,6 +122,10 @@ class sms_sts:
             bus = bus_for(self.portHandler)
             bus[value] = bus.pop(sid)
             return COMM_SUCCESS, 0
+        if addr == 40 and value == 128:   # midpoint calibration: here becomes 2048, torque off
+            s.mem[56] = s.mem[42] = 2048
+            s.mem[40] = 0
+            return COMM_SUCCESS, 0
         s.mem[addr] = value
         return COMM_SUCCESS, 0
 

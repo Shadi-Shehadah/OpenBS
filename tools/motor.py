@@ -20,7 +20,10 @@ Commands:
     stop            stop spinning, hold where it stopped
     speed 300       move speed for + / - / go, steps/s (default 400)
     hold / free     torque on / off for the selected servo
-    info            selected servo's state
+    center          make the servo's current position read 2048 (the middle), so it has
+                    half a turn of room each way. Stored in the servo; it doesn't move.
+                    One servo at a time
+    info           selected servo's state
     q               quit: stop spins, back to position mode, torque off
 """
 
@@ -36,7 +39,7 @@ from lamp.drivers.servos import load_sdk
 TICKS = 4096
 MAX_NUDGE_DEG = 45
 MAX_SPIN = 3000
-ADDR_MODE, ADDR_TORQUE, ADDR_VOLTAGE, ADDR_TEMP = 33, 40, 62, 63
+ADDR_MODE, ADDR_TORQUE, ADDR_LOCK, ADDR_VOLTAGE, ADDR_TEMP = 33, 40, 55, 62, 63
 MODES = {0: "position", 1: "wheel", 2: "pwm", 3: "step"}
 
 
@@ -159,6 +162,29 @@ class MotorTool:
         self.pkts[key[0]].WritePosEx(key[1], here, self.speed, 50)
         self._write(key, ADDR_MODE, 0)
 
+    def center(self, key) -> str:
+        """Feetech midpoint calibration: writing 128 to the torque register stores an
+        offset in EEPROM so the current position reads 2048. Torque is restored after."""
+        if self._read(key, ADDR_MODE) != 0:
+            raise ValueError(f"{key[0]}{key[1]} is spinning: stop it first")
+        was_on = bool(self._read(key, ADDR_TORQUE))
+        before = self.pos(key)
+        self._write(key, ADDR_TORQUE, 128)
+        after = self.pos(key)
+        if abs(after - 2048) > 20:
+            self._write(key, ADDR_LOCK, 0)                 # some firmware wants EEPROM unlocked
+            try:
+                self._write(key, ADDR_TORQUE, 128)
+            finally:
+                self._write(key, ADDR_LOCK, 1)
+            after = self.pos(key)
+        if was_on:
+            self.pkts[key[0]].WritePosEx(key[1], after, self.speed, 50)
+            self._write(key, ADDR_TORQUE, 1)
+        if abs(after - 2048) > 20:
+            raise RuntimeError(f"{key[0]}{key[1]} reads {after} after centering (was {before}): not calibrated")
+        return f"{key[0]}{key[1]} centered: was {before}, now {after}\n" + self.describe(key)
+
     # ---- commands
     def handle(self, line: str) -> str:
         parts = line.split()
@@ -169,7 +195,7 @@ class MotorTool:
         if cmd == "speed" and len(args) == 1:
             self.speed = max(1, min(MAX_SPIN, int(args[0])))
             return f"move speed {self.speed} steps/s"
-        if cmd not in ("info", "go", "spin", "stop", "hold", "free") and not cmd[0] in "+-":
+        if cmd not in ("info", "go", "spin", "stop", "hold", "free", "center") and not cmd[0] in "+-":
             keys = self.select(line.replace(",", " ").split())
             return "selected:\n" + "\n".join(self.describe(k) for k in keys)
         if not self.sel:
@@ -211,6 +237,10 @@ class MotorTool:
                     self._position_mode(k)
                     self.pkts[k[0]].WritePosEx(k[1], self.pos(k), self.speed, 50)
                 self._write(k, ADDR_TORQUE, 1 if cmd == "hold" else 0)
+        elif cmd == "center":
+            if len(self.sel) != 1:
+                raise ValueError("center one servo at a time")
+            return self.center(self.sel[0])
         elif cmd != "info":
             raise ValueError("?  type help")
         return "\n".join(self.describe(k) for k in self.sel)

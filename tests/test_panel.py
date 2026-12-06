@@ -129,3 +129,92 @@ def test_camera_disabled_in_config(setup):
     assert p.state()["camera"] is None
     with pytest.raises(ValueError, match="disabled"):
         p.set_camera(True)
+
+
+class StubCamera:
+    """GestureWorker stand-in: the test sets the finger angle."""
+
+    def __init__(self):
+        self.running, self.angle = True, None
+
+    def status(self):
+        return {"on": self.running, "source": "stub", "error": "", "fps": 10.0, "hand": self.angle is not None,
+                "angle_deg": self.angle, "has_frame": True}
+
+    def start(self):
+        self.running = True
+
+    def stop(self):
+        self.running = False
+
+    def jpeg(self):
+        return None
+
+
+def test_follow_target_mapping():
+    f = panel_mod.FOLLOW_DEFAULTS | {"range_deg": 45}
+    assert panel_mod.follow_target(2048, 90, f) == 2048                  # finger up: stay
+    assert panel_mod.follow_target(2048, 100, f) == 2048 + 114           # 10 deg left
+    assert panel_mod.follow_target(2048, 0, f) == 2048 - 512             # pointing right: clamped to -45
+    assert panel_mod.follow_target(2048, -170, f) == 2048 + 512          # left-down wraps to +, clamped
+    assert panel_mod.follow_target(2048, 100, f | {"direction": -1}) == 2048 - 114
+    assert panel_mod.follow_target(4090, 135, f) == 4095                 # never past one turn
+
+
+@pytest.fixture
+def follow_setup():
+    clock = Clock()
+    cam = StubCamera()
+    p = Panel(sim_tool({}), deadman_s=2.0, clock=clock, camera=cam, follow={"enabled": True, "range_deg": 45})
+    yield p, cam, clock
+    p.close()
+    sdk.PORT_BUSES.clear()
+
+
+def test_gesture_drives_one_servo(follow_setup):
+    p, cam, _ = follow_setup
+    head = sdk.PORT_BUSES["SIM-M"][1]
+    with pytest.raises(ValueError, match="exactly one"):
+        p.set_follow(True, ["m1", "m2"])
+    p.set_follow(True, ["m1"])
+    assert head.mem[40] == 1 and p.state()["camera"]["follow"]["key"] == "m1"
+    assert not p.follow_step()                       # no hand: holds
+    cam.angle = 120.0
+    assert p.follow_step() and head.mem[56] == 792 + 341
+    cam.angle = 120.5
+    assert not p.follow_step()                       # inside the deadband
+    assert sdk.PORT_BUSES["SIM-M"][2].mem[40] == 0  # the other joint untouched
+    p.set_follow(False, [])
+    cam.angle = 60.0
+    assert not p.follow_step() and head.mem[56] == 792 + 341
+
+
+def test_gesture_drive_stops_with_camera_stop_all_and_deadman(follow_setup):
+    p, cam, clock = follow_setup
+    p.set_follow(True, ["m2"])
+    cam.stop()
+    p.follow_step()
+    assert p.follow is None and "camera stopped" in p.state()["notice"]
+    cam.start()
+    p.set_follow(True, ["m2"])
+    p.stop_all()
+    assert p.follow is None
+    p.set_follow(True, ["m2"])
+    clock.t = 10.0
+    assert p.check_deadman() and p.follow is None
+
+
+def test_gesture_drive_needs_camera_and_config():
+    cam = StubCamera()
+    p = Panel(sim_tool({}), camera=cam)                  # follow not enabled
+    try:
+        with pytest.raises(ValueError, match="disabled"):
+            p.set_follow(True, ["m1"])
+        p.follow_cfg["enabled"] = True
+        cam.running = False
+        with pytest.raises(ValueError, match="camera on"):
+            p.set_follow(True, ["m1"])
+        assert p.state()["camera"]["follow"] is None
+    finally:
+        p.close()
+        sdk.PORT_BUSES.clear()

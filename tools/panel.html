@@ -69,6 +69,7 @@
   #camImg { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border-radius: 8px; display: block; }
   #camOff { width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; border: 1.5px dashed var(--line); display: flex; align-items: center; justify-content: center; color: var(--muted); text-align: center; padding: 12px; }
   #camAngle { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #followBtn.on { background: var(--ok); border-color: var(--ok); color: #fff; }
   #camErr { color: var(--bad); font-size: 12px; margin-top: 8px; white-space: pre-wrap; }
   .compass circle { fill: none; stroke: var(--line); stroke-width: 4; }
   .compass line { stroke: var(--ok); stroke-width: 5; stroke-linecap: round; }
@@ -101,6 +102,10 @@
           <svg class="compass" viewBox="0 0 100 100" width="110" height="110">
             <circle cx="50" cy="50" r="44"/><line id="camNeedle" x1="50" y1="50" x2="50" y2="50"/></svg>
           <div class="small" id="camInfo" style="color:var(--muted);font-size:12px"></div>
+          <div id="followBox" style="margin-top:12px">
+            <button id="followBtn" title="Select one servo first. Finger straight up = where it is now; tilt the finger to turn it.">Drive with gesture</button>
+            <div class="small" id="followInfo" style="color:var(--muted);font-size:12px;margin-top:6px"></div>
+          </div>
           <div id="camErr"></div>
         </div>
       </div>
@@ -145,7 +150,8 @@
     </div>
     <div class="section">
       <h2>Torque</h2>
-      <div class="row"><button data-cmd="hold">Hold (on)</button><button data-cmd="free">Free (off)</button></div>
+      <div class="row"><button data-cmd="hold">Hold (on)</button><button data-cmd="free">Free (off)</button>
+        <button data-cmd="center" title="Make this servo's current position read 2048 (middle). Stored in the servo; it doesn't move. One servo at a time.">Center here</button></div>
     </div>
     <div id="log">Ready.</div>
   </aside>
@@ -229,6 +235,14 @@ function renderCamera(c) {
   nd.setAttribute("x2", c.hand ? (50 + 38 * Math.cos(a)).toFixed(1) : 50);
   nd.setAttribute("y2", c.hand ? (50 - 38 * Math.sin(a)).toFixed(1) : 50);
   $("#camInfo").textContent = c.on ? `${c.fps} fps · 0° = pointing right, +90° = up` : "";
+  $("#followBox").style.display = c.follow_enabled ? "block" : "none";
+  const fb = $("#followBtn"), f = c.follow;
+  fb.textContent = f ? `Stop gesture drive (${f.key})` : "Drive with gesture";
+  fb.className = f ? "on" : "";
+  fb.disabled = !f && !c.on;
+  $("#followInfo").textContent = f
+    ? `${f.key}: goal ${f.target} (finger up = ${f.anchor}, ±${c.follow_range_deg}°)`
+    : (c.on ? "select one servo, then press" : "turn the camera on first");
   const img = $("#camImg"), off = $("#camOff");
   if (c.on && c.has_frame) {
     img.style.display = "block"; off.style.display = "none";
@@ -294,6 +308,10 @@ $("#camBtn").onclick = () => {
   const on = !(state && state.camera && state.camera.on);
   log(on ? "starting the camera…" : "stopping the camera…");
   post("/api/camera", {on});
+};
+$("#followBtn").onclick = () => {
+  const on = !(state && state.camera && state.camera.follow);
+  post("/api/follow", {on, selected: [...selected]});
 };
 document.addEventListener("keydown", e => { if (e.key === "Escape") post("/api/stop_all"); });
 spinLabel();
